@@ -44,14 +44,21 @@ func (a *AdmissionControlelr) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	// if schedule-admission is false, change it to true, otherwise, change it to false
-	admitted, unadmitted := a.updatePodStates(logger, qu, relatedPods)
-
-	xorAdmit := a.buildXorAdmit(qu.Status.Admissions, admitted, unadmitted)
-
 	allPods := []*corev1.Pod{}
-	for _, pods := range xorAdmit {
-		allPods = append(allPods, pods...)
+	if len(qu.Status.Admissions) == 0 {
+		// Clearing the grant removes the PodSet entries used to revoke admission.
+		for _, pod := range relatedPods {
+			if pod.Spec.NodeName == "" &&
+				pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed &&
+				pod.Labels[util.SchedulerAdmissionLabelKey] == "true" {
+				allPods = append(allPods, pod)
+			}
+		}
+	} else {
+		admitted, unadmitted := a.updatePodStates(logger, qu, relatedPods)
+		for _, pods := range a.buildXorAdmit(qu.Status.Admissions, admitted, unadmitted) {
+			allPods = append(allPods, pods...)
+		}
 	}
 	if len(allPods) == 0 {
 		return ctrl.Result{}, nil
@@ -77,7 +84,9 @@ func (a *AdmissionControlelr) Reconcile(ctx context.Context, req ctrl.Request) (
 			} else {
 				newPod.Labels[util.SchedulerAdmissionLabelKey] = "false"
 			}
-			if err := a.cli.Patch(ctx, newPod, client.MergeFrom(oldPod)); err != nil {
+			// A Pod may be bound or deleted between listing it and applying the label.
+			patch := client.MergeFromWithOptions(oldPod, client.MergeFromWithOptimisticLock{})
+			if err := client.IgnoreNotFound(a.cli.Patch(ctx, newPod, patch)); err != nil {
 				errCh <- err
 			}
 		}
