@@ -103,7 +103,10 @@ func NewPriorityQueue(name string,
 	klog.V(1).Infof("create new queue %v, policy %v, waitPodsRunning %v, maxDepth %v", pq.name, pq.queueCr.Spec.QueuePolicy, pq.waitPodsRunning, pq.maxDepth)
 	go func() {
 		for {
-			if pq.closed {
+			pq.lock.RLock()
+			closed := pq.closed
+			pq.lock.RUnlock()
+			if closed {
 				return
 			}
 			pq.fixQueue(klog.Background())
@@ -824,6 +827,8 @@ func (q *PriorityQueue) Run() {
 
 // Close stops the queue.
 func (q *PriorityQueue) Close() {
+	q.lock.Lock()
+	defer q.lock.Unlock()
 	q.closed = true
 	q.cond.Broadcast()
 }
