@@ -153,6 +153,7 @@ func updateQueueUnitStatus(queueUnitCp *v1alpha1.QueueUnit, enableStrictDequeueM
 		// if any admissionCheck need retry or is rejected, set queue unit to backoff
 		// TODO: we may set queue unit to false if any admissionCheck is rejected.
 		queueUnitCp.Status.Phase = v1alpha1.Backoff
+		queueUnitCp.Status.BackoffReason = v1alpha1.BackoffReasonAdmissionCheckFailed
 		queueUnitCp.Status.LastUpdateTime = &now
 		queueUnitCp.Status.Message = "admission check failed"
 		// Count the attempt so repeated check failures back off progressively. There is no

@@ -10,9 +10,9 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/koordinator-sh/koord-queue/pkg/apis/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
+	queueutils "github.com/koordinator-sh/koord-queue/pkg/utils"
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -39,6 +39,7 @@ type ResourceReporter struct {
 
 	// partialRunningFirstSeen records, per admission, when Running first fell short of
 	// Replicas, so the shortfall can be timed out instead of held forever.
+	partialRunningMu        sync.Mutex
 	partialRunningFirstSeen map[string]time.Time
 
 	// observedPods records, per admission (keyed by "<ns>/<qu>/<podset>"), the pod
@@ -106,9 +107,9 @@ func (d *ResourceReporter) SetupWithManager(mgr ctrl.Manager, workers int, wqQPS
 			if err != nil {
 				return
 			}
-			// Forget the deleted QueueUnit's observed-pod state; it is keyed by
-			// QueueUnit and would otherwise leak once the QueueUnit is gone.
-			d.forgetObservedPods(qu.Namespace + "/" + qu.Name)
+			quKey := qu.Namespace + "/" + qu.Name
+			d.forgetObservedPods(quKey)
+			d.forgetPartialRunning(quKey)
 			if qu.Status.Phase == v1alpha1.Enqueued || qu.Status.Phase == "" {
 				return
 			}
@@ -136,7 +137,9 @@ func (d *ResourceReporter) SetupWithManager(mgr ctrl.Manager, workers int, wqQPS
 			if !ok {
 				return
 			}
-			if oldObj.Spec.NodeName == obj.Spec.NodeName {
+			becameTerminal := oldObj.Status.Phase != obj.Status.Phase &&
+				(obj.Status.Phase == corev1.PodSucceeded || obj.Status.Phase == corev1.PodFailed)
+			if oldObj.Spec.NodeName == obj.Spec.NodeName && !becameTerminal {
 				return
 			}
 			owner := d.jm.FindWorkloadFromPod(context.Background(), obj)
@@ -310,8 +313,8 @@ func (d *ResourceReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	object := handle.genericJobExtension.Object()
 	err := d.client.Get(ctx, req.NamespacedName, object)
-	if apierrors.IsNotFound(err) || !object.GetDeletionTimestamp().IsZero() {
-		return ctrl.Result{}, nil
+	if err != nil || !object.GetDeletionTimestamp().IsZero() {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	if !handle.genericJobExtension.ManagedByQueue(ctx, object) {
@@ -337,6 +340,9 @@ func (d *ResourceReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, client.IgnoreNotFound(d.client.Update(ctx, queueUnit))
 	}
 
+	if queueutils.IsJobStartupBackoff(queueUnit) && len(queueUnit.Spec.PodSets) > 0 && handle.requeueJobExtension != nil {
+		return d.reconcileStartupBackoff(ctx, handle, object, queueUnit)
+	}
 	pods, err := d.jm.GetRelatedPods(ctx, queueUnit)
 	if err != nil {
 		log.Error(err, "failed to get related pods")
@@ -461,8 +467,7 @@ func (d *ResourceReporter) reconcilePodDeletion(qu *v1alpha1.QueueUnit, podsByPs
 	return updated
 }
 
-// forgetObservedPods drops all observed-pod state for a QueueUnit. Called from
-// the QueueUnit delete handler so the map does not grow without bound.
+// forgetObservedPods drops Pod observations when an admission or the QueueUnit ends.
 func (d *ResourceReporter) forgetObservedPods(quKey string) {
 	d.observedPodsMu.Lock()
 	defer d.observedPodsMu.Unlock()
@@ -470,6 +475,17 @@ func (d *ResourceReporter) forgetObservedPods(quKey string) {
 	for key := range d.observedPods {
 		if strings.HasPrefix(key, prefix) {
 			delete(d.observedPods, key)
+		}
+	}
+}
+
+func (d *ResourceReporter) forgetPartialRunning(quKey string) {
+	d.partialRunningMu.Lock()
+	defer d.partialRunningMu.Unlock()
+	prefix := quKey + "/"
+	for key := range d.partialRunningFirstSeen {
+		if strings.HasPrefix(key, prefix) {
+			delete(d.partialRunningFirstSeen, key)
 		}
 	}
 }
@@ -483,14 +499,21 @@ func (d *ResourceReporter) reconcilePartialRunningTimeout(
 	qu *v1alpha1.QueueUnit,
 	timeout time.Duration,
 ) (bool, time.Duration) {
+	quKey := qu.Namespace + "/" + qu.Name
 	if qu.Status.Phase != v1alpha1.Running && qu.Status.Phase != v1alpha1.Dequeued {
+		d.forgetPartialRunning(quKey)
 		return false, 0
 	}
+
+	d.partialRunningMu.Lock()
+	defer d.partialRunningMu.Unlock()
+
 	updated := false
 	var minRemaining time.Duration
-	quKey := qu.Namespace + "/" + qu.Name
+	activeKeys := sets.New[string]()
 	for i, ad := range qu.Status.Admissions {
 		key := quKey + "/" + ad.Name
+		activeKeys.Insert(key)
 		if ad.Running >= ad.Replicas {
 			delete(d.partialRunningFirstSeen, key)
 			continue
@@ -516,7 +539,72 @@ func (d *ResourceReporter) reconcilePartialRunningTimeout(
 			}
 		}
 	}
+	prefix := quKey + "/"
+	for key := range d.partialRunningFirstSeen {
+		if strings.HasPrefix(key, prefix) && !activeKeys.Has(key) {
+			delete(d.partialRunningFirstSeen, key)
+		}
+	}
 	return updated, minRemaining
+}
+
+func (d *ResourceReporter) reconcileStartupBackoff(ctx context.Context, handle JobHandle, object client.Object, queueUnit *v1alpha1.QueueUnit) (ctrl.Result, error) {
+	if len(queueUnit.Status.Admissions) == 0 {
+		return ctrl.Result{}, nil
+	}
+	status, _ := handle.genericJobExtension.GetJobStatus(ctx, object, d.client)
+	if status == Succeeded || status == Failed {
+		return ctrl.Result{}, nil
+	}
+	// The timeout may be recorded before Suspend succeeds, including across a controller restart.
+	if err := handle.requeueJobExtension.OnQueueUnitRunningTimeout(ctx, object, queueUnit, d.client); err != nil {
+		return ctrl.Result{}, err
+	}
+	pods, err := d.jm.GetRelatedPods(ctx, queueUnit)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if d.hasLiveWorkloadPod(ctx, queueUnit, pods) {
+		return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, nil
+	}
+	if status != Queuing {
+		// Suspend can defer to a bound Pod. Confirm the Job has stopped before dropping its grant.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	// Keep the original backoff deadline. The next grant starts with fresh Pod observations.
+	queueUnit.Status.Admissions = nil
+	queueUnit.Status.PodState = v1alpha1.PodState{}
+	if err := d.client.Status().Update(ctx, queueUnit); err != nil {
+		return ctrl.Result{}, err
+	}
+	key := client.ObjectKeyFromObject(queueUnit).String()
+	d.forgetObservedPods(key)
+	d.forgetPartialRunning(key)
+	return ctrl.Result{}, nil
+}
+
+func (d *ResourceReporter) hasLiveWorkloadPod(ctx context.Context, qu *v1alpha1.QueueUnit, pods []*corev1.Pod) bool {
+	roles := sets.New[string]()
+	for _, ps := range qu.Spec.PodSets {
+		roles.Insert(ps.Name)
+	}
+	for _, ad := range qu.Status.Admissions {
+		if len(ad.Resources) > 0 || ad.Name == queueutils.KoordQueueDefaultRequirement {
+			roles.Insert(ad.Name)
+		}
+	}
+	for _, pod := range pods {
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		role := d.jm.GetPodSetName(ctx, qu, pod)
+		// An unknown role could still be using a slot. A known auxiliary role can outlive the job.
+		if role == "" || roles.Has(role) || roles.Has(queueutils.KoordQueueDefaultRequirement) ||
+			pod.Annotations[util.RelatedQueueUnitAnnoKey] == qu.Namespace+"/"+qu.Name {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *ResourceReporter) reconcileReclaim(admission []v1alpha1.Admission, admitted map[string][]*corev1.Pod) (xorAdmit map[string][]*corev1.Pod) {

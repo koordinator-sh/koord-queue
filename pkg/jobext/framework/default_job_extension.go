@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/koordinator-sh/koord-queue/pkg/apis/scheduling/v1alpha1"
+	queueutils "github.com/koordinator-sh/koord-queue/pkg/utils"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -56,7 +58,29 @@ func (d *GenericJobExtensionImpl) OnQueueUnitRunningTimeout(ctx context.Context,
 }
 
 func (d *GenericJobExtensionImpl) OnQueueUnitBackoffTimeout(ctx context.Context, obj client.Object, queueUnit *v1alpha1.QueueUnit, cli client.Client) error {
+	if job, ok := d.GenericJob.(QueuingConditionSetter); ok && queueutils.IsJobStartupBackoff(queueUnit) {
+		return PatchQueuingCondition(ctx, cli, obj, job, corev1.ConditionTrue)
+	}
 	return nil
+}
+
+// QueuingConditionSetter is implemented by jobs that expose Queuing in their status.
+type QueuingConditionSetter interface {
+	SetQueuingCondition(client.Object, corev1.ConditionStatus, string) bool
+}
+
+// PatchQueuingCondition writes the queue's condition on enqueue and dequeue.
+func PatchQueuingCondition(ctx context.Context, cli client.Client, obj client.Object, job QueuingConditionSetter, status corev1.ConditionStatus) error {
+	message := "Job Enqueued"
+	if status == corev1.ConditionFalse {
+		message = "Job Dequeued"
+	}
+	updated := obj.DeepCopyObject().(client.Object)
+	if !job.SetQueuingCondition(updated, status, message) {
+		return nil
+	}
+	// A merge patch replaces the conditions list. Retry on conflict if the job operator wrote a newer status.
+	return cli.Status().Patch(ctx, updated, client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{}))
 }
 
 func (d *GenericJobExtensionImpl) GetRelatedQueueUnit(ctx context.Context, obj client.Object, client client.Client) (*v1alpha1.QueueUnit, error) {

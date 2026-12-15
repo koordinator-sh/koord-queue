@@ -382,6 +382,9 @@ func UpdateQueueUnitStatusAndAnnotations(name string, namespace string, queueNam
 				return err
 			}
 
+			if IsJobStartupBackoff(queueUnit) {
+				return ErrJobStartupBackoff
+			}
 			needUpdateSpec := false
 			newQueueUnit := queueUnit.DeepCopy()
 			if len(annotations) > 0 {

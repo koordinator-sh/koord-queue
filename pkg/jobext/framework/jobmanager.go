@@ -105,8 +105,8 @@ func (m *manager) GetRelatedQueueUnit(ctx context.Context, pod *v1.Pod) types.Na
 func (m *manager) GetRelatedPods(ctx context.Context, qu *v1alpha1.QueueUnit) ([]*v1.Pod, error) {
 	if qu.Spec.ConsumerRef == nil {
 		pl := &v1.PodList{}
-		if err := m.cli.List(ctx, pl, client.InNamespace(qu.Namespace), client.MatchingFields{util.RelatedQueueUnitCacheFields: qu.Namespace + "/" + qu.Name}); client.IgnoreNotFound(err) != nil {
-			return nil, nil
+		if err := m.cli.List(ctx, pl, client.InNamespace(qu.Namespace), client.MatchingFields{util.RelatedQueueUnitCacheFields: qu.Namespace + "/" + qu.Name}); err != nil {
+			return nil, err
 		}
 		pods := []*v1.Pod{}
 		for _, p := range pl.Items {
@@ -121,8 +121,8 @@ func (m *manager) GetRelatedPods(ctx context.Context, qu *v1alpha1.QueueUnit) ([
 	}
 	if f := handle.GetHandle().GetPodsFunc(); f == nil {
 		pl := &v1.PodList{}
-		if err := m.cli.List(ctx, pl, client.InNamespace(qu.Namespace), client.MatchingFields{util.PodsByOwnersCacheFields: qu.Spec.ConsumerRef.Kind + "/" + qu.Spec.ConsumerRef.Name}); client.IgnoreNotFound(err) != nil {
-			return nil, nil
+		if err := m.cli.List(ctx, pl, client.InNamespace(qu.Namespace), client.MatchingFields{util.PodsByOwnersCacheFields: qu.Spec.ConsumerRef.Kind + "/" + qu.Spec.ConsumerRef.Name}); err != nil {
+			return nil, err
 		}
 		pods := []*v1.Pod{}
 		for _, p := range pl.Items {

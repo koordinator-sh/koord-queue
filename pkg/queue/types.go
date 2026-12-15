@@ -62,6 +62,7 @@ func NewQueue(fw framework.MultiQueueHandle, queueUnitLister externalv1alpha1.Qu
 		queueImpl:            queueImpl,
 		queue:                queue.DeepCopy(),
 		fw:                   fw,
+		queueUnitLister:      queueUnitLister,
 		interval:             time.Second * 15,
 		assumed:              make(map[types.UID]struct{}),
 		waitingForScheduling: map[types.UID]*framework.QueueUnitInfo{},
@@ -243,6 +244,9 @@ func (q *Queue) AddUnschedulableIfNotPresent(ctx context.Context, qu *framework.
 	q.lock.Lock()
 	defer q.lock.Unlock()
 
+	if q.inStartupBackoff(qu.Unit) {
+		return nil
+	}
 	q.scheduling = nil
 	if _, ok := q.waitingForScheduling[qu.Unit.UID]; ok {
 		delete(q.waitingForScheduling, qu.Unit.UID)
@@ -255,6 +259,9 @@ func (q *Queue) AddQueueUnitInfo(qu *framework.QueueUnitInfo) error {
 	q.lock.Lock()
 	defer q.lock.Unlock()
 
+	if q.inStartupBackoff(qu.Unit) {
+		return nil
+	}
 	qu.Queue = q.Name()
 	if !utils.IsQueueUnitPodsScheduleFinished(qu.Unit) {
 		if _, ok := q.waitingForScheduling[qu.Unit.UID]; !ok {
@@ -273,6 +280,9 @@ func (q *Queue) Reserve(ctx context.Context, qu *schedv1alpha1.QueueUnit) (err e
 
 	if q.scheduling != nil && qu.Name == q.scheduling.Unit.Name {
 		q.scheduling = nil
+	}
+	if q.inStartupBackoff(qu) {
+		return utils.ErrJobStartupBackoff, false
 	}
 	if !utils.IsQueueUnitPodsScheduleFinished(qu) {
 		if _, ok := q.waitingForScheduling[qu.UID]; !ok {
@@ -301,6 +311,16 @@ func (q *Queue) Delete(qu *schedv1alpha1.QueueUnit) error {
 }
 
 func (q *Queue) Update(oldQu, newQu *schedv1alpha1.QueueUnit) error {
+	if utils.IsJobStartupBackoff(newQu) {
+		// Delete from the scheduling queue on entry, and wake waiters once the quota is released.
+		if !utils.IsJobStartupBackoff(oldQu) || utils.IsResourceReleased(oldQu, newQu) {
+			return q.Delete(oldQu)
+		}
+		return nil
+	}
+	if utils.IsJobStartupBackoff(oldQu) && newQu.Status.Phase == schedv1alpha1.Enqueued {
+		return q.AddQueueUnitInfo(framework.NewQueueUnitInfo(newQu))
+	}
 	q.lock.Lock()
 	defer q.lock.Unlock()
 
@@ -326,7 +346,21 @@ func (q *Queue) UpdateDequeuedQueueUnit(newQu *framework.QueueUnitInfo) {
 }
 
 func (q *Queue) Preempt(ctx context.Context, qi *framework.QueueUnitInfo) error {
+	if q.inStartupBackoff(qi.Unit) {
+		return utils.ErrJobStartupBackoff
+	}
 	return q.queueImpl.Preempt(ctx, qi)
+}
+
+// A candidate already handed to the scheduler can enter backoff before it reserves or preempts.
+func (q *Queue) inStartupBackoff(qu *schedv1alpha1.QueueUnit) bool {
+	if q.queueUnitLister != nil {
+		latest, err := q.queueUnitLister.QueueUnits(qu.Namespace).Get(qu.Name)
+		if err == nil && utils.IsJobStartupBackoff(latest) {
+			return true
+		}
+	}
+	return utils.IsJobStartupBackoff(qu)
 }
 
 func (q *Queue) UpdateQueueLimitByParent(limit bool, limitParentQuotas []string) {
