@@ -121,6 +121,88 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+func TestRunningQueueUnitAutoscaleReentersScheduling(t *testing.T) {
+	q := NewPriorityQueue("test", &v1alpha1.Queue{}, fake.NewFakeHandle(map[string]string{}), nil, nil, nil).(*PriorityQueue)
+	old := makeTestQueueUnit("default", "rayjob", 10).Unit
+	old.Status.Phase = v1alpha1.Running
+	old.Status.Admissions = []v1alpha1.Admission{{Name: "default", Replicas: 1, Running: 1}}
+	if added, err := q.AddQueueUnitInfo(framework.NewQueueUnitInfo(old)); added || err != nil {
+		t.Fatalf("fully admitted RayJob should be outside the scheduling queue: added=%t err=%v", added, err)
+	}
+
+	// A new autoscaled worker pod causes the resource reporter to increase PodSet.Count.
+	// The existing admission remains at one replica until kube-queue schedules the shortfall.
+	newUnit := old.DeepCopy()
+	newUnit.ResourceVersion = "2"
+	newUnit.Spec.PodSets[0].Count = 3
+	q.nextIdx = 1 // simulate a scan cursor that already passed the unit
+	if err := q.Update(old, newUnit); err != nil {
+		t.Fatalf("update autoscaled RayJob: %v", err)
+	}
+	if !q.resetNextIdxFlag {
+		t.Fatal("PodSet increase must reset the scheduling scan")
+	}
+	q.lock.Lock()
+	_, next := q.findNextQueueUnit()
+	q.lock.Unlock()
+	if next == nil || next.Unit.Name != "rayjob" {
+		t.Fatalf("autoscaled RayJob was not selected for another scheduling pass: %v", next)
+	}
+}
+
+func TestPodSetChangeWithoutSchedulingNeedDoesNotResetScan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase v1alpha1.QueueUnitPhase
+		count int32
+	}{
+		{name: "still satisfied", phase: v1alpha1.Running, count: 0},
+		{name: "completed", phase: v1alpha1.Succeed, count: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := NewPriorityQueue("test", &v1alpha1.Queue{}, fake.NewFakeHandle(map[string]string{}), nil, nil, nil).(*PriorityQueue)
+			old := makeTestQueueUnit("default", "rayjob", 10).Unit
+			old.Status.Phase = v1alpha1.Running
+			old.Status.Admissions = []v1alpha1.Admission{{Name: "default", Replicas: 1, Running: 1}}
+			if added, err := q.AddQueueUnitInfo(framework.NewQueueUnitInfo(old)); added || err != nil {
+				t.Fatalf("fully admitted unit should be outside the queue: added=%t err=%v", added, err)
+			}
+			if added, err := q.AddQueueUnitInfo(makeTestQueueUnit("default", "waiting", 1)); !added || err != nil {
+				t.Fatalf("add waiting unit: added=%t err=%v", added, err)
+			}
+			q.resetNextIdxFlag = false
+			q.nextIdx = 1
+
+			newUnit := old.DeepCopy()
+			newUnit.ResourceVersion = "2"
+			newUnit.Status.Phase = tc.phase
+			newUnit.Spec.PodSets[0].Count = tc.count
+			if err := q.Update(old, newUnit); err != nil {
+				t.Fatalf("update unit: %v", err)
+			}
+			if q.resetNextIdxFlag || q.nextIdx != 1 || len(q.queue) != 1 || q.queue[0].Unit.Name != "waiting" {
+				t.Fatalf("unneeded PodSet change altered scheduling scan: reset=%t next=%d queue=%v", q.resetNextIdxFlag, q.nextIdx, q.queue)
+			}
+		})
+	}
+}
+
+func TestReserveScaleUpWaitsOnlyForOtherUnits(t *testing.T) {
+	q := NewPriorityQueue("test", &v1alpha1.Queue{}, fake.NewFakeHandle(map[string]string{}), nil, nil, nil).(*PriorityQueue)
+	q.waitPodsRunning = true
+	job := makeTestQueueUnit("default", "rayjob", 10)
+	q.assumed[job.Name] = struct{}{}
+	q.queueUnits[job.Name] = job
+	err, _ := q.Reserve(context.Background(), job)
+	assert.NoError(t, err)
+
+	other := makeTestQueueUnit("other", "rayjob", 11)
+	q.assumed[other.Name] = struct{}{}
+	q.queueUnits[other.Name] = other
+	err, _ = q.Reserve(context.Background(), job)
+	assert.Error(t, err)
+}
+
 func TestNext(t *testing.T) {
 	q := NewPriorityQueue("test", &v1alpha1.Queue{}, fake.NewFakeHandle(map[string]string{}), nil, nil, nil).(*PriorityQueue)
 

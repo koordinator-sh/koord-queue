@@ -517,7 +517,10 @@ func (q *PriorityQueue) Update(old, new *v1alpha1.QueueUnit) error {
 				}
 			}
 			q.cond.Broadcast()
-		} else if ok && podSetsChanged(old, new) {
+		} else if podSetsChanged(old, new) && !utils.IsQueueUnitDequeued(new) && !utils.IsQueueUnitSatisfied(new) {
+			// A running unit can become unsatisfied again after autoscaling.
+			// Revisit it even when the scan cursor has passed its position.
+			q.resetNextIdxFlag = true
 			klog.V(2).Infof("queue %s is released because job %v's request changed", q.name, klog.KObj(new))
 			q.cond.Broadcast()
 		}
@@ -611,8 +614,10 @@ func (q *PriorityQueue) Reserve(ctx context.Context, qi *framework.QueueUnitInfo
 	defer q.lock.Unlock()
 
 	logger := klog.FromContext(ctx)
-	// no more queueunit can be scheduled in this queue
-	if q.waitPodsRunning && len(q.assumed) > 0 {
+	key := qi.Unit.Namespace + "/" + qi.Unit.Name
+	// Scaling up may extend this unit's reservation while its first Pods are starting.
+	_, selfAssumed := q.assumed[key]
+	if q.waitPodsRunning && len(q.assumed) > 0 && (!selfAssumed || len(q.assumed) > 1) {
 		if !q.preemptFlag.CompareAndSwap(0, 1) {
 			return fmt.Errorf("queue %s is preempting, not allowed to preempt again", q.name), true
 		}
@@ -661,8 +666,8 @@ func (q *PriorityQueue) Reserve(ctx context.Context, qi *framework.QueueUnitInfo
 	} else {
 		q.resetNextIdxFlag = true
 	}
-	q.assumed[qi.Unit.Namespace+"/"+qi.Unit.Name] = struct{}{}
-	q.updating[qi.Unit.Namespace+"/"+qi.Unit.Name] = struct{}{}
+	q.assumed[key] = struct{}{}
+	q.updating[key] = struct{}{}
 	return nil, false
 }
 

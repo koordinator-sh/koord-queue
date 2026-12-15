@@ -21,10 +21,10 @@ import (
 	"os"
 	"time"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
@@ -187,6 +187,40 @@ var _ = Describe("RayJob Controller", func() {
 	})
 
 	Context("PodSet", func() {
+		It("reserves at least minReplicas for RayJob and its RayCluster", func() {
+			rayJob := &rayv1.RayJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-rayjob", Namespace: "default"},
+				Spec: rayv1.RayJobSpec{RayClusterSpec: &rayv1.RayClusterSpec{
+					HeadGroupSpec: rayv1.HeadGroupSpec{Template: v1.PodTemplateSpec{Spec: v1.PodSpec{
+						Containers: []v1.Container{{Name: "head", Resources: v1.ResourceRequirements{
+							Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
+						}}},
+					}}},
+					WorkerGroupSpecs: []rayv1.WorkerGroupSpec{{
+						GroupName: "workers", Replicas: ptr.To[int32](2), MinReplicas: ptr.To[int32](5),
+						Template: v1.PodTemplateSpec{Spec: v1.PodSpec{Containers: []v1.Container{{
+							Name: "worker", Resources: v1.ResourceRequirements{
+								Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
+							},
+						}}}},
+					}},
+				}},
+			}
+
+			Expect(rayJobController.PodSet(ctx, rayJob)[1].Count).To(Equal(int32(5)))
+			resources := rayJobController.Resources(ctx, rayJob)
+			Expect(resources.Cpu().String()).To(Equal("6"))
+
+			rayJob.Status.RayClusterName = "test-cluster"
+			Expect(fakeClient.Create(ctx, &rayv1.RayCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default"},
+				Spec: rayv1.RayClusterSpec{WorkerGroupSpecs: []rayv1.WorkerGroupSpec{{
+					GroupName: "workers", Replicas: ptr.To[int32](3), MinReplicas: ptr.To[int32](7),
+				}}},
+			})).To(Succeed())
+			Expect(rayJobController.PodSet(ctx, rayJob)[1].Count).To(Equal(int32(7)))
+		})
+
 		It("should generate correct pod sets", func() {
 			rayJob := &rayv1.RayJob{
 				ObjectMeta: metav1.ObjectMeta{

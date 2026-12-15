@@ -18,6 +18,7 @@ import (
 	"github.com/koordinator-sh/koord-queue/pkg/framework/apis/elasticquota/client/informers/externalversions"
 	eqlister "github.com/koordinator-sh/koord-queue/pkg/framework/apis/elasticquota/client/listers/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/metrics"
+	"github.com/koordinator-sh/koord-queue/pkg/utils"
 )
 
 var _ framework.FilterPlugin = &ElasticQuota{}
@@ -153,6 +154,13 @@ func (eq *ElasticQuota) Filter(ctx context.Context, queueUnit *framework.QueueUn
 		overSellRate = eq.handle.OversellRate()
 	}
 
+	// The framework passes only the additional replicas. A running unit's
+	// original admission is already charged to this quota and its parents.
+	if len(queueUnit.Unit.Spec.PodSets) > 0 && len(queueUnit.Unit.Status.Admissions) > 0 && eq.cache.IsReserved(queueUnit.Unit.UID) {
+		delta := queueUnit.Unit.DeepCopy()
+		delta.Spec.Resource = utils.ConvertFromAdmissionToResource(queueUnit.Unit, ads).ResourceList()
+		queueUnit = framework.NewQueueUnitInfo(delta)
+	}
 	err := eq.cache.CheckUsage(quotaName, queueUnit, overSellRate)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error(), nil)
@@ -161,7 +169,7 @@ func (eq *ElasticQuota) Filter(ctx context.Context, queueUnit *framework.QueueUn
 	return framework.NewStatus(framework.Success, "", ads)
 }
 
-func (eq *ElasticQuota) Reserve(ctx context.Context, queueUnit *framework.QueueUnitInfo, _ map[string]framework.Admission) *framework.Status {
+func (eq *ElasticQuota) Reserve(ctx context.Context, queueUnit *framework.QueueUnitInfo, ads map[string]framework.Admission) *framework.Status {
 	quotaName := getQuotaName(queueUnit.Unit)
 	ResourceUsageRecord(queueUnit.Unit.Spec.Resource, metrics.QuotaUsageByNamespace, queueUnit.Unit.Namespace, 1)
 
@@ -169,7 +177,15 @@ func (eq *ElasticQuota) Reserve(ctx context.Context, queueUnit *framework.QueueU
 	// skipped, keeping the reserved amount stable throughout the scheduling cycle.
 	eq.cache.MarkScheduling(queueUnit.Unit.UID)
 
-	err := eq.cache.Reserve(quotaName, queueUnit)
+	var err error
+	if len(ads) > 0 && len(queueUnit.Unit.Status.Admissions) > 0 && eq.cache.IsReserved(queueUnit.Unit.UID) {
+		// Charge the increment before the asynchronous status update completes.
+		projected := queueUnit.Unit.DeepCopy()
+		utils.AddAdmissions(&projected.Status, ads)
+		err = eq.cache.Resize(queueUnit, framework.NewQueueUnitInfo(projected))
+	} else {
+		err = eq.cache.Reserve(quotaName, queueUnit)
+	}
 	if err != nil {
 		klog.ErrorS(err, "fail to reserve", "queueunit", queueUnit.Name)
 		return framework.NewStatus(framework.Error, err.Error(), nil)
@@ -193,7 +209,14 @@ func (eq *ElasticQuota) Resize(ctx context.Context, old, new *framework.QueueUni
 func (eq *ElasticQuota) Unreserve(ctx context.Context, queueUnit *framework.QueueUnitInfo) {
 	quotaName := getQuotaName(queueUnit.Unit)
 	ResourceUsageRecord(queueUnit.Unit.Spec.Resource, metrics.QuotaUsageByNamespace, queueUnit.Unit.Namespace, -1)
-	err := eq.cache.Unreserve(quotaName, queueUnit)
+	defer eq.cache.ClearScheduling(queueUnit.Unit.UID)
+	var err error
+	if len(queueUnit.Unit.Status.Admissions) > 0 && eq.cache.IsScheduling(queueUnit.Unit.UID) {
+		// A failed scale-up must retain the previous grant.
+		err = eq.cache.Resize(queueUnit, queueUnit)
+	} else {
+		err = eq.cache.Unreserve(quotaName, queueUnit)
+	}
 	if err != nil {
 		klog.ErrorS(err, "fail to unreserve", "queueunit", queueUnit.Name)
 	}

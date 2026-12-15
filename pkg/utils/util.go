@@ -322,6 +322,25 @@ func getEndlessRetry() *wait.Backoff {
 	}
 }
 
+// AddAdmissions adds the scheduler's replica increments to an existing grant.
+func AddAdmissions(status *v1alpha1.QueueUnitStatus, admissions map[string]framework.Admission) {
+	for _, schedAds := range admissions {
+		name := schedAds.Name
+		found := false
+		for i, oldAd := range status.Admissions {
+			if oldAd.Name == name {
+				oldAd.Replicas += schedAds.Replicas
+				found = true
+				status.Admissions[i] = oldAd
+				break
+			}
+		}
+		if !found {
+			status.Admissions = append(status.Admissions, v1alpha1.Admission{Name: name, Replicas: schedAds.Replicas})
+		}
+	}
+}
+
 func GetAdmissionMap(qu *v1alpha1.QueueUnit) map[string]framework.Admission {
 	adMp := make(map[string]framework.Admission)
 	for _, ad := range qu.Status.Admissions {
