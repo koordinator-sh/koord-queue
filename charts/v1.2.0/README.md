@@ -12,7 +12,8 @@ Koord-queue用于管理Kubernetes中的AI/ML和批处理工作负载。它允许
 ## Kubeflow 训练任务
 
 安装对应的 Kubeflow Training Operator v1 CRD 后，可分别通过 `extension.tf.enable`、`extension.pytorch.enable` 和 `extension.mpi.enable` 启用 TFJob、PyTorchJob 和 MPIJob，默认均关闭。
-提交任务时将 `spec.runPolicy.suspend` 设为 `true`，并用 `spec.runPolicy.schedulingPolicy.queue` 指定队列。显式设置的 `koord-queue/queue-name` 注解优先。
+提交任务时将 `spec.runPolicy.suspend` 设为 `true`。使用 ElasticQuota 时，还需在任务的 `metadata.labels` 中设置 `quota.scheduling.koordinator.sh/name`，值为目标 ElasticQuota 的名称。调度器按该标签选择同名队列。
+控制器会将 `spec.runPolicy.schedulingPolicy.queue` 复制到 QueueUnit 的 `koord-queue/queue-name` 注解。任务上显式设置的同名注解优先，配额归属仍由标签决定。
 升级时请先更新 QueueUnit CRD，以保留启动超时退避原因 `status.backoffReason`。
 
 ## Release Note

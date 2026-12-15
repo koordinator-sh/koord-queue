@@ -7,6 +7,7 @@ import (
 
 	koordsched "github.com/koordinator-sh/apis/scheduling/v1alpha1"
 	queuev1 "github.com/koordinator-sh/koord-queue/pkg/apis/scheduling/v1alpha1"
+	elasticquota "github.com/koordinator-sh/koord-queue/pkg/framework/plugins/elasticquotav1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	queueutils "github.com/koordinator-sh/koord-queue/pkg/utils"
@@ -89,7 +90,7 @@ func TestArenaV2QueueLifecycle(t *testing.T) {
 			job.SetName(tc.framework)
 			job.SetNamespace("default")
 			job.SetUID(types.UID(tc.framework))
-			job.SetLabels(map[string]string{"arena.io/framework": tc.framework})
+			job.SetLabels(map[string]string{"arena.io/framework": tc.framework, elasticquota.QuotaNameLabelKey: "training-quota"})
 			queue := "gpu"
 			if tc.queueAnnotation != "" {
 				queue = "explicit"
@@ -139,6 +140,10 @@ func TestArenaV2QueueLifecycle(t *testing.T) {
 			queueName, found := queueprefix.Get(qu.Annotations, queueutils.AnnotationQueueName)
 			g.Expect(found).To(BeTrue())
 			g.Expect(queueName).To(Equal(queue))
+			// The upstream quota plugin routes by quota label, independently of the requested queue.
+			mapped, err := (&elasticquota.ElasticQuota{}).Mapping(qu)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(mapped).To(Equal("training-quota"))
 			g.Expect(qu.Spec.Resource.Cpu().MilliValue()).To(Equal(int64(n) * 500))
 			gpu := qu.Spec.Resource["nvidia.com/gpu"]
 			g.Expect(gpu.Value()).To(Equal(int64(n)))

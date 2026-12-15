@@ -162,7 +162,7 @@ func (r *PytorchJob) GenLabels(jobName string) map[string]string {
 	groupName := "kubeflow.org"
 	return map[string]string{
 		"group-name": groupName,
-		"job-name":   strings.Replace(jobName, "/", "-", -1),
+		"job-name":   strings.ReplaceAll(jobName, "/", "-"),
 	}
 }
 
