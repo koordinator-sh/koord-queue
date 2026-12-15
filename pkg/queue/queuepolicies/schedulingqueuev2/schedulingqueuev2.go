@@ -103,7 +103,10 @@ func NewPriorityQueue(name string,
 	klog.V(1).Infof("create new queue %v, policy %v, waitPodsRunning %v, maxDepth %v", pq.name, pq.queueCr.Spec.QueuePolicy, pq.waitPodsRunning, pq.maxDepth)
 	go func() {
 		for {
-			if pq.closed {
+			pq.lock.RLock()
+			closed := pq.closed
+			pq.lock.RUnlock()
+			if closed {
 				return
 			}
 			pq.fixQueue(klog.Background())
@@ -494,19 +497,19 @@ func (q *PriorityQueue) Update(old, new *v1alpha1.QueueUnit) error {
 	defer func() {
 		key := new.Namespace + "/" + new.Name
 		qi, ok := q.queueUnits[key]
-		if !ok {
-			q.lock.Unlock()
-			return
-		}
-		if qi.Unit.ResourceVersion != new.ResourceVersion {
+		if ok && qi.Unit.ResourceVersion != new.ResourceVersion {
 			qi.Unit = new.DeepCopy()
 		}
 
+		// Running and completed units may already be outside the pending queue.
+		// Their resource releases must still rewind and wake the waiting units.
 		if utils.IsResourceReleased(old, new) {
 			// reset nextIdx
 			if new.Status.Phase != v1alpha1.SchedFailed {
 				q.resetNextIdxFlag = true
-				slices.SortFunc(q.queue, q.lessFunc)
+				if ok {
+					slices.SortFunc(q.queue, q.lessFunc)
+				}
 			}
 			klog.V(2).Infof("queue %s is released because job %v release quota", q.name, klog.KObj(new))
 			if q.blocked {
@@ -517,7 +520,10 @@ func (q *PriorityQueue) Update(old, new *v1alpha1.QueueUnit) error {
 				}
 			}
 			q.cond.Broadcast()
-		} else if podSetsChanged(old, new) {
+		} else if podSetsChanged(old, new) && !utils.IsQueueUnitDequeued(new) && !utils.IsQueueUnitSatisfied(new) {
+			// A running unit can become unsatisfied again after autoscaling.
+			// Revisit it even when the scan cursor has passed its position.
+			q.resetNextIdxFlag = true
 			klog.V(2).Infof("queue %s is released because job %v's request changed", q.name, klog.KObj(new))
 			q.cond.Broadcast()
 		}
@@ -611,8 +617,10 @@ func (q *PriorityQueue) Reserve(ctx context.Context, qi *framework.QueueUnitInfo
 	defer q.lock.Unlock()
 
 	logger := klog.FromContext(ctx)
-	// no more queueunit can be scheduled in this queue
-	if q.waitPodsRunning && len(q.assumed) > 0 {
+	key := qi.Unit.Namespace + "/" + qi.Unit.Name
+	// Scaling up may extend this unit's reservation while its first Pods are starting.
+	_, selfAssumed := q.assumed[key]
+	if q.waitPodsRunning && len(q.assumed) > 0 && (!selfAssumed || len(q.assumed) > 1) {
 		if !q.preemptFlag.CompareAndSwap(0, 1) {
 			return fmt.Errorf("queue %s is preempting, not allowed to preempt again", q.name), true
 		}
@@ -661,8 +669,8 @@ func (q *PriorityQueue) Reserve(ctx context.Context, qi *framework.QueueUnitInfo
 	} else {
 		q.resetNextIdxFlag = true
 	}
-	q.assumed[qi.Unit.Namespace+"/"+qi.Unit.Name] = struct{}{}
-	q.updating[qi.Unit.Namespace+"/"+qi.Unit.Name] = struct{}{}
+	q.assumed[key] = struct{}{}
+	q.updating[key] = struct{}{}
 	return nil, false
 }
 
@@ -819,6 +827,8 @@ func (q *PriorityQueue) Run() {
 
 // Close stops the queue.
 func (q *PriorityQueue) Close() {
+	q.lock.Lock()
+	defer q.lock.Unlock()
 	q.closed = true
 	q.cond.Broadcast()
 }

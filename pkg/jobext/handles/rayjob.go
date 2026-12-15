@@ -63,6 +63,17 @@ func (j *RayJob) GetPodSetName(ownerName string, p *v1.Pod) string {
 	}
 }
 
+func rayWorkerReplicas(replicas, minReplicas *int32) int32 {
+	count := int32(1)
+	if replicas != nil {
+		count = *replicas
+	}
+	if minReplicas != nil && *minReplicas > count {
+		count = *minReplicas
+	}
+	return count
+}
+
 func (job *RayJob) PodSet(ctx context.Context, obj client.Object) []kueue.PodSet {
 	j, ok := obj.(*rayv1.RayJob)
 	if !ok {
@@ -80,10 +91,7 @@ func (job *RayJob) PodSet(ctx context.Context, obj client.Object) []kueue.PodSet
 	// workers
 	for index := range j.Spec.RayClusterSpec.WorkerGroupSpecs {
 		wgs := &j.Spec.RayClusterSpec.WorkerGroupSpecs[index]
-		replicas := int32(1)
-		if wgs.Replicas != nil {
-			replicas = *wgs.Replicas
-		}
+		replicas := rayWorkerReplicas(wgs.Replicas, wgs.MinReplicas)
 		name := genPsName(wgs.GroupName)
 		podSets[index+1] = kueue.PodSet{
 			Name:     name,
@@ -102,10 +110,7 @@ func (job *RayJob) PodSet(ctx context.Context, obj client.Object) []kueue.PodSet
 	}
 	for _, wgs := range rc.Spec.WorkerGroupSpecs {
 		name := genPsName(wgs.GroupName)
-		replica := int32(1)
-		if wgs.Replicas != nil {
-			replica = *wgs.Replicas
-		}
+		replica := rayWorkerReplicas(wgs.Replicas, wgs.MinReplicas)
 		for i, ps := range podSets {
 			if ps.Name == name && ps.Count < replica {
 				podSets[i].Count = replica
@@ -126,10 +131,7 @@ func (j *RayJob) Resources(ctx context.Context, obj client.Object) v1.ResourceLi
 	util.AddResourceList(totalResources, headResource)
 
 	for _, workerGroup := range job.Spec.RayClusterSpec.WorkerGroupSpecs {
-		if workerGroup.Replicas == nil {
-			continue
-		}
-		replica := *workerGroup.Replicas
+		replica := rayWorkerReplicas(workerGroup.Replicas, workerGroup.MinReplicas)
 		resource := util.GetPodRequestsAndLimits(&workerGroup.Template.Spec)
 		for i := 0; i < int(replica); i++ {
 			util.AddResourceList(totalResources, resource)
@@ -350,10 +352,7 @@ func (job *RayJobV1alpha1) PodSet(ctx context.Context, obj client.Object) []kueu
 	// workers
 	for index := range j.Spec.RayClusterSpec.WorkerGroupSpecs {
 		wgs := &j.Spec.RayClusterSpec.WorkerGroupSpecs[index]
-		replicas := int32(1)
-		if wgs.Replicas != nil {
-			replicas = *wgs.Replicas
-		}
+		replicas := rayWorkerReplicas(wgs.Replicas, wgs.MinReplicas)
 		name := genPsName(wgs.GroupName)
 		podSets[index+1] = kueue.PodSet{
 			Name:     name,
@@ -372,10 +371,7 @@ func (job *RayJobV1alpha1) PodSet(ctx context.Context, obj client.Object) []kueu
 	}
 	for _, wgs := range rc.Spec.WorkerGroupSpecs {
 		name := genPsName(wgs.GroupName)
-		replica := int32(1)
-		if wgs.Replicas != nil {
-			replica = *wgs.Replicas
-		}
+		replica := rayWorkerReplicas(wgs.Replicas, wgs.MinReplicas)
 		for i, ps := range podSets {
 			if ps.Name == name && ps.Count < replica {
 				podSets[i].Count = replica
@@ -396,10 +392,7 @@ func (j *RayJobV1alpha1) Resources(ctx context.Context, obj client.Object) v1.Re
 	util.AddResourceList(totalResources, headResource)
 
 	for _, workerGroup := range job.Spec.RayClusterSpec.WorkerGroupSpecs {
-		if workerGroup.Replicas == nil {
-			continue
-		}
-		replica := *workerGroup.Replicas
+		replica := rayWorkerReplicas(workerGroup.Replicas, workerGroup.MinReplicas)
 		resource := util.GetPodRequestsAndLimits(&workerGroup.Template.Spec)
 		for i := 0; i < int(replica); i++ {
 			util.AddResourceList(totalResources, resource)

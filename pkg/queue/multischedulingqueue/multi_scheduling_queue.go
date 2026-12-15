@@ -292,6 +292,9 @@ func (mq *MultiSchedulingQueue) Delete(q *v1alpha1.Queue) error {
 		// klog.Infof("units:%v need reenqueue", unitList)
 		mq.queueUnitFindNoQueue = append(mq.queueUnitFindNoQueue, unitList...)
 		mq.flushUnitsFindNoQueue()
+		// Close the queue before dropping it from the map, otherwise its background
+		// status-sync goroutine keeps running against a Queue CR that no longer exists.
+		queue.Close()
 	}
 	delete(mq.queueMap, name)
 

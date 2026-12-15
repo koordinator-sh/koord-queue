@@ -124,7 +124,7 @@ var _ = Describe("SchedulingQueueV2", Ordered, func() {
 
 		eqPriority := queueunits.MakeElasticQuota("test-queue-priority", "default").
 			QueuePolicy("Priority").
-			Max(corev1.ResourceList{"cpu": resource.MustParse("2")}).
+			Max(corev1.ResourceList{"cpu": resource.MustParse("3")}).
 			Min(corev1.ResourceList{"cpu": resource.MustParse("0")}).
 			Obj()
 		eqcli.SchedulingV1alpha1().ElasticQuotas("default").Create(context.Background(), eqPriority, metav1.CreateOptions{})
@@ -161,6 +161,46 @@ var _ = Describe("SchedulingQueueV2", Ordered, func() {
 			}
 
 			time.Sleep(time.Second)
+		})
+
+		It("allocates additional worker replicas after an admitted RayJob scales up", func() {
+			Eventually(func() error {
+				_, err := cli.SchedulingV1alpha1().Queues("koord-queue").Get(ctx, "test-queue-priority", metav1.GetOptions{})
+				return err
+			}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+			unit := queueunits.MakeQueueUnit("rayjob-autoscale", "default").
+				PodSetSimple(map[string]int64{"cpu": 1}, 1).
+				Resources(map[string]int64{"cpu": 1}).
+				Annotations(map[string]string{"koord-queue/queue-name": "test-queue-priority"}).
+				Labels(map[string]string{"quota.scheduling.koordinator.sh/name": "test-queue-priority"}).
+				Priority(2).QueueUnit()
+			units := cli.SchedulingV1alpha1().QueueUnits(unit.Namespace)
+			_, err := units.Create(ctx, unit, metav1.CreateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = units.Delete(ctx, unit.Name, metav1.DeleteOptions{}) })
+
+			admittedReplicas := func() int64 {
+				current, err := units.Get(ctx, unit.Name, metav1.GetOptions{})
+				if err != nil || len(current.Status.Admissions) == 0 {
+					return 0
+				}
+				return current.Status.Admissions[0].Replicas
+			}
+			Eventually(admittedReplicas, 15*time.Second, 200*time.Millisecond).Should(Equal(int64(1)))
+
+			Eventually(func() error {
+				current, err := units.Get(ctx, unit.Name, metav1.GetOptions{})
+				if err != nil {
+					return err
+				}
+				current.Spec.PodSets[0].Count = 3
+				current.Spec.Resource["cpu"] = resource.MustParse("3")
+				current.Spec.Request["cpu"] = resource.MustParse("3")
+				_, err = units.Update(ctx, current, metav1.UpdateOptions{})
+				return err
+			}, 5*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			Eventually(admittedReplicas, 15*time.Second, 200*time.Millisecond).Should(Equal(int64(3)))
 		})
 
 		AfterEach(func() {

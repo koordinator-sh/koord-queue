@@ -1,11 +1,13 @@
 package multischedulingqueue
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/koordinator-sh/koord-queue/pkg/apis/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/framework"
 	"github.com/koordinator-sh/koord-queue/pkg/queue"
+	"github.com/koordinator-sh/koord-queue/pkg/queue/queuepolicies"
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -18,6 +20,7 @@ func newMultiSchedulingQueueForTesting(queueNames ...string) *MultiSchedulingQue
 	}
 	return &MultiSchedulingQueue{
 		queueMap:                  queueMap,
+		queueChan:                 sync.NewCond(&sync.Mutex{}),
 		queueUnitToQueue:          map[string]string{},
 		queueUnitFindNoQueue:      []*framework.QueueUnitInfo{},
 		queueUnitNotFoundNotified: sets.New[string](),
@@ -80,4 +83,25 @@ func TestAddUnitsFindNoQueueClearsMapping(t *testing.T) {
 	if assert.Len(t, mq.queueUnitFindNoQueue, 1) {
 		assert.Equal(t, key, mq.queueUnitFindNoQueue[0].Name)
 	}
+}
+
+type closeTrackingQueue struct {
+	queuepolicies.SchedulingQueue
+	closed bool
+}
+
+func (q *closeTrackingQueue) Close() { q.closed = true }
+
+func TestDeleteClosesQueue(t *testing.T) {
+	mq := newMultiSchedulingQueueForTesting("q1")
+	q := mq.queueMap["q1"]
+	cr := &v1alpha1.Queue{ObjectMeta: metav1.ObjectMeta{Name: "q1",
+		Annotations: map[string]string{"koord-queue/disable-show-queue-items": "true"}}}
+	q.SetQueueCr4Test(cr)
+	impl := &closeTrackingQueue{SchedulingQueue: q.GetQueueImplForTest()}
+	q.SetQueueImplForTest(impl)
+	q.Run()
+	assert.NoError(t, mq.Delete(cr))
+	assert.True(t, impl.closed)
+	assert.Empty(t, mq.queueMap)
 }
