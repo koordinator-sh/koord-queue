@@ -278,23 +278,24 @@ func (d *GenericJobReconciler) createQueueUnit(ctx context.Context, handle JobHa
 	if suffix != "" {
 		suffix = "-" + suffix
 	}
+	gvk := handle.genericJobExtension.GVK()
 	queueUnit := &v1alpha1.QueueUnit{
 		ObjectMeta: v1.ObjectMeta{
 			Name:      object.GetName() + suffix,
 			Namespace: object.GetNamespace(),
 			OwnerReferences: []v1.OwnerReference{{
-				APIVersion: object.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-				Kind:       object.GetObjectKind().GroupVersionKind().Kind,
+				APIVersion: gvk.GroupVersion().String(),
+				Kind:       gvk.Kind,
 				Name:       object.GetName(),
 				UID:        object.GetUID(),
 			}},
 			Labels:      object.GetLabels(),
-			Annotations: object.GetAnnotations(),
+			Annotations: queueUnitAnnotations(handle.genericJobExtension, object),
 		},
 		Spec: v1alpha1.QueueUnitSpec{
 			ConsumerRef: &corev1.ObjectReference{
-				APIVersion: object.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-				Kind:       object.GetObjectKind().GroupVersionKind().Kind,
+				APIVersion: gvk.GroupVersion().String(),
+				Kind:       gvk.Kind,
 				Name:       object.GetName(),
 				Namespace:  object.GetNamespace(),
 			},
@@ -446,6 +447,15 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	switch jobStatus {
 	case Queuing:
+		// The API server discards status on CREATE for CRDs with a status subresource.
+		// Update the observed resource version so concurrent admissions take precedence.
+		if queueUnit.Status.Phase == "" {
+			message := queueUnit.Status.Message
+			if message == "" {
+				message = "Enqueued"
+			}
+			return ctrl.Result{Requeue: true}, util.UpdateQueueUnitStatus(queueUnit, v1alpha1.Enqueued, message, d.client)
+		}
 		if queueUnit.Status.Phase == "Preempted" {
 			log.V(0).Info("success to suspend and delete job resources, set job status to Enqueued")
 			// Preemption keeps the queue unit active, so the time it already ran is banked

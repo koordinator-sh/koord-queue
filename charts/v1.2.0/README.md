@@ -9,6 +9,12 @@ Koord-queue用于管理Kubernetes中的AI/ML和批处理工作负载。它允许
 - 支持队列中作业优先级的动态调整
 - 在队列之间提供公平性
 
+## Kubeflow 训练任务
+
+安装对应的 Kubeflow Training Operator v1 CRD 后，可分别通过 `extension.tf.enable`、`extension.pytorch.enable` 和 `extension.mpi.enable` 启用 TFJob、PyTorchJob 和 MPIJob，默认均关闭。
+提交任务时将 `spec.runPolicy.suspend` 设为 `true`，并用 `spec.runPolicy.schedulingPolicy.queue` 指定队列。显式设置的 `koord-queue/queue-name` 注解优先。
+升级时请先更新 QueueUnit CRD，以保留启动超时退避原因 `status.backoffReason`。
+
 ## Release Note
 | 版本号     | 变更时间        | 变更内容                                                                                                                              |
 |---------|-------------|-----------------------------------------------------------------------------------------------------------------------------------|

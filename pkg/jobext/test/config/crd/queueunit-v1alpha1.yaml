@@ -8566,7 +8566,6 @@ spec:
                     type: string
                 type: object
             required:
-            - attempts
             - lastUpdateTime
             - phase
             type: object

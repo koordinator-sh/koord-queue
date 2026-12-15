@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"github.com/koordinator-sh/koord-queue/pkg/apis/scheduling/v1alpha1"
+	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	queueutils "github.com/koordinator-sh/koord-queue/pkg/utils"
+	"github.com/koordinator-sh/koord-queue/pkg/utils/queueprefix"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +44,31 @@ func (d *GenericJobExtensionImpl) SupportNetworkAware() (NetworkAwareJobExtensio
 
 func (d *GenericJobExtensionImpl) ManagedByQueue(ctx context.Context, obj client.Object) bool {
 	return d.managedByQueue(ctx, obj)
+}
+
+// queueNameProvider supplies a workload's native queue selection, when available.
+type queueNameProvider interface {
+	QueueName(client.Object) string
+}
+
+func (d *GenericJobExtensionImpl) QueueName(obj client.Object) string {
+	if job, ok := d.GenericJob.(queueNameProvider); ok {
+		return job.QueueName(obj)
+	}
+	return ""
+}
+
+func queueUnitAnnotations(ext GenericJobExtension, obj client.Object) map[string]string {
+	annotations := obj.GetAnnotations()
+	provider, ok := ext.(queueNameProvider)
+	if !ok || queueprefix.Has(annotations, queueutils.AnnotationQueueName) {
+		return annotations
+	}
+	if name := provider.QueueName(obj); name != "" {
+		annotations = util.MapCopy(annotations)
+		queueprefix.Set(annotations, queueutils.AnnotationQueueName, name)
+	}
+	return annotations
 }
 
 // func (d *GenericJobExtensionImpl) OnQueueUnitDequeued(ctx context.Context, obj client.Object, queueUnit *v1alpha1.QueueUnit, cli client.Client) error {

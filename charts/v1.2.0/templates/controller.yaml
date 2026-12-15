@@ -122,6 +122,9 @@ spec:
             {{- if .Values.extension.pytorch.enable }}
             {{- $jobType = print $jobType ",pytorchjob"}}
             {{- end }}
+            {{- if .Values.extension.mpi.enable }}
+            {{- $jobType = print $jobType ",mpijob"}}
+            {{- end }}
             {{- if .Values.extension.argo.enable }}
             {{- $jobType = print $jobType ",workflow"}}
             {{- end }}
