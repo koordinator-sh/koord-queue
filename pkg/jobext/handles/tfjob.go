@@ -17,7 +17,6 @@ import (
 	koordinatorschedulerv1alpha1 "github.com/koordinator-sh/apis/scheduling/v1alpha1"
 	networkv1alpha1 "github.com/koordinator-sh/koord-queue/pkg/jobext/apis/networkaware/apis/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
-	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	"github.com/kubeflow/common/pkg/controller.v1/control"
 	trainingv1 "github.com/kubeflow/training-operator/pkg/apis/kubeflow.org/v1"
 	v1 "k8s.io/api/core/v1"
@@ -92,7 +91,7 @@ func (tc *TfJob) deleteJobResources(tfjob *trainingv1.TFJob) error {
 
 	filteredPods := []*v1.Pod{}
 	for _, p := range pods {
-		if role := p.Labels["replica-type"]; role == util.AIMASTERROLENAME || role == "master" {
+		if p.Labels["replica-type"] == "master" {
 			continue
 		}
 		filteredPods = append(filteredPods, p)

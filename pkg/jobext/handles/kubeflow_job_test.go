@@ -232,7 +232,7 @@ func TestMPIJobQueueUnitSuffix(t *testing.T) {
 	g.Expect(job.QueueUnitSuffix()).To(BeEmpty())
 }
 
-func TestLegacyTrainingReclaimKeepsMasterPods(t *testing.T) {
+func TestLegacyTrainingReclaimKeepsOnlyMaster(t *testing.T) {
 	for _, ext := range []framework.GenericJob{&PytorchJob{}, &TfJob{}} {
 		t.Run(ext.GVK().Kind, func(t *testing.T) {
 			g := NewWithT(t)
@@ -268,7 +268,7 @@ func TestLegacyTrainingReclaimKeepsMasterPods(t *testing.T) {
 			}
 			left, err := pods.List(t.Context(), metav1.ListOptions{})
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(left.Items).To(ConsistOf(HaveField("Name", "master"), HaveField("Name", "aimaster")))
+			g.Expect(left.Items).To(ConsistOf(HaveField("Name", "master")))
 		})
 	}
 }

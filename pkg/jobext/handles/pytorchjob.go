@@ -18,7 +18,6 @@ import (
 	"sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
-	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	"github.com/koordinator-sh/koord-queue/pkg/utils/queueprefix"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -134,7 +133,7 @@ func (r *PytorchJob) deleteJobResources(pytorchjob *trainingv1.PyTorchJob) error
 
 	filteredPods := []*v1.Pod{}
 	for _, p := range pods {
-		if role := p.Labels["replica-type"]; role == util.AIMASTERROLENAME || role == "master" {
+		if p.Labels["replica-type"] == "master" {
 			continue
 		}
 		if p.Spec.NodeName != "" {
