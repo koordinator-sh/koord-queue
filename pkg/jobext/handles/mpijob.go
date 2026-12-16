@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"os"
 
 	koordsched "github.com/koordinator-sh/apis/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
@@ -44,6 +45,9 @@ func (j *mpiJob) GVK() schema.GroupVersionKind {
 }
 
 func (j *mpiJob) QueueUnitSuffix() string {
+	if os.Getenv("PAI_ENV") != "" {
+		return ""
+	}
 	return "mpi-qu"
 }
 

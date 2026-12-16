@@ -12,6 +12,7 @@ import (
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	queueutils "github.com/koordinator-sh/koord-queue/pkg/utils"
 	"github.com/koordinator-sh/koord-queue/pkg/utils/queueprefix"
+	"github.com/kubeflow/common/pkg/controller.v1/control"
 	trainingv1 "github.com/kubeflow/training-operator/pkg/apis/kubeflow.org/v1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -19,11 +20,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 )
 
 func arenaTestReplica(count int32) *trainingv1.ReplicaSpec {
@@ -219,22 +223,81 @@ func TestArenaV2QueueLifecycle(t *testing.T) {
 	}
 }
 
+func TestMPIJobQueueUnitSuffix(t *testing.T) {
+	g := NewWithT(t)
+	job := &mpiJob{}
+	t.Setenv("PAI_ENV", "")
+	g.Expect(job.QueueUnitSuffix()).To(Equal("mpi-qu"))
+	t.Setenv("PAI_ENV", "true")
+	g.Expect(job.QueueUnitSuffix()).To(BeEmpty())
+}
+
+func TestLegacyTrainingReclaimKeepsMasterPods(t *testing.T) {
+	for _, ext := range []framework.GenericJob{&PytorchJob{}, &TfJob{}} {
+		t.Run(ext.GVK().Kind, func(t *testing.T) {
+			g := NewWithT(t)
+			job := ext.Object()
+			job.SetNamespace("default")
+			job.SetName("train")
+			job.SetUID("train-uid")
+			scheme := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(trainingv1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(schedulingv1alpha1.AddToScheme(scheme)).To(Succeed())
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+			kube := kubefake.NewSimpleClientset()
+			pods := kube.CoreV1().Pods(job.GetNamespace())
+			for _, role := range []string{"master", "aimaster", "worker"} {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+					Name: role, Namespace: job.GetNamespace(),
+					Labels:          map[string]string{"group-name": "kubeflow.org", "job-name": job.GetName(), "replica-type": role},
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, ext.GVK())},
+				}}
+				_, err := pods.Create(t.Context(), pod.DeepCopy(), metav1.CreateOptions{})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(cli.Create(t.Context(), pod)).To(Succeed())
+			}
+			pc := control.RealPodControl{KubeClient: kube, Recorder: record.NewFakeRecorder(3)}
+			switch j := ext.(type) {
+			case *PytorchJob:
+				j.c, j.podControl = cli, pc
+				g.Expect(j.deleteJobResources(job.(*trainingv1.PyTorchJob))).To(Succeed())
+			case *TfJob:
+				j.c, j.podControl = cli, pc
+				g.Expect(j.deleteJobResources(job.(*trainingv1.TFJob))).To(Succeed())
+			}
+			left, err := pods.List(t.Context(), metav1.ListOptions{})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(left.Items).To(ConsistOf(HaveField("Name", "master"), HaveField("Name", "aimaster")))
+		})
+	}
+}
+
+func TestRunningTrainingJobOwnership(t *testing.T) {
+	g := NewWithT(t)
+	now := metav1.Now()
+	for _, job := range []client.Object{&trainingv1.TFJob{}, &trainingv1.MPIJob{}} {
+		kubeflowSpec(job).status.StartTime = &now
+		job.SetAnnotations(map[string]string{QueueAnnotation: "true"})
+		g.Expect(kubeflowManagedByQueue(job, false)).To(BeFalse())
+		job.SetAnnotations(map[string]string{jobDequeueTime: now.String()})
+		g.Expect(kubeflowManagedByQueue(job, false)).To(BeFalse())
+		job.SetAnnotations(map[string]string{jobHasEnqueued: "true"})
+		g.Expect(kubeflowManagedByQueue(job, false)).To(BeTrue())
+	}
+}
+
 func TestKubeflowSuspendOwnership(t *testing.T) {
 	g := NewWithT(t)
 	j := kubeflowJob{}
 	job := &trainingv1.MPIJob{ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "default"}}
 	g.Expect(kubeflowManagedByQueue(job, false)).To(BeFalse())
 	g.Expect(kubeflowManagedByQueue(job, true)).To(BeTrue())
-	now := metav1.Now()
-	job.Status.StartTime = &now
 	job.Annotations = map[string]string{QueueAnnotation: "true"}
 	g.Expect(kubeflowManagedByQueue(job, false)).To(BeTrue())
-	delete(job.Annotations, QueueAnnotation)
-	job.Annotations[jobDequeueTime] = now.String()
-	g.Expect(kubeflowManagedByQueue(job, false)).To(BeTrue())
-	delete(job.Annotations, jobDequeueTime)
 	job.Spec.RunPolicy.Suspend = ptr.To(true)
 	job.Status.Conditions = []trainingv1.JobCondition{{Type: kubeflowQueuing, Status: corev1.ConditionFalse}}
+	delete(job.Annotations, QueueAnnotation)
 	status, _ := j.GetJobStatus(context.Background(), job, nil)
 	g.Expect(status).To(Equal(framework.Queuing)) // interrupted dequeue before the spec patch
 	job.Annotations[jobDequeueTime] = metav1.Now().String()

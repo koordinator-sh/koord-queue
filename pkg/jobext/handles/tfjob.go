@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
@@ -16,6 +17,7 @@ import (
 	koordinatorschedulerv1alpha1 "github.com/koordinator-sh/apis/scheduling/v1alpha1"
 	networkv1alpha1 "github.com/koordinator-sh/koord-queue/pkg/jobext/apis/networkaware/apis/scheduling/v1alpha1"
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
+	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
 	"github.com/kubeflow/common/pkg/controller.v1/control"
 	trainingv1 "github.com/kubeflow/training-operator/pkg/apis/kubeflow.org/v1"
 	v1 "k8s.io/api/core/v1"
@@ -90,7 +92,7 @@ func (tc *TfJob) deleteJobResources(tfjob *trainingv1.TFJob) error {
 
 	filteredPods := []*v1.Pod{}
 	for _, p := range pods {
-		if p.Labels["replica-type"] == "master" {
+		if role := p.Labels["replica-type"]; role == util.AIMASTERROLENAME || role == "master" {
 			continue
 		}
 		filteredPods = append(filteredPods, p)
@@ -251,6 +253,12 @@ func (pc *TfJob) FilterServicesForReplicaType(services []*v1.Service, replicaTyp
 
 func (j *TfJob) ManagedByQueue(ctx context.Context, obj client.Object) bool {
 	return kubeflowManagedByQueue(obj, j.managedAllJobs)
+}
+
+type tfOption struct {
+	RunningTimeout        *time.Duration `yaml:"runningTimeout,omitempty"`
+	BackoffTimeout        *time.Duration `yaml:"backoffTimeout,omitempty"`
+	PartialRunningTimeout *time.Duration `yaml:"partialRunningTimeout,omitempty"`
 }
 
 func NewTfJobReconciler(cli client.Client, config *rest.Config, scheme *runtime.Scheme, managedAllJobs bool, args string) framework.JobHandle {

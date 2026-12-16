@@ -137,7 +137,7 @@ func kubeflowPriority(ctx context.Context, obj client.Object, cli client.Client)
 	var priority *int32
 	for _, role := range slices.Sorted(maps.Keys(job.replicas)) {
 		spec := job.replicas[role]
-		if spec == nil || strings.EqualFold(string(role), "aimaster") {
+		if spec == nil || strings.EqualFold(string(role), util.AIMASTERROLENAME) {
 			continue
 		}
 		class, priority = spec.Template.Spec.PriorityClassName, spec.Template.Spec.Priority
@@ -171,8 +171,7 @@ func kubeflowPausedByUser(obj client.Object) bool {
 
 func kubeflowManagedByQueue(obj client.Object, manageAll bool) bool {
 	job := kubeflowSpec(obj)
-	ann := obj.GetAnnotations()
-	if manageAll || ann[QueueAnnotation] == "true" || queueprefix.Value(ann, jobHasEnqueued) == "true" || queueprefix.ValueNonEmpty(ann, jobDequeueTime) != "" {
+	if manageAll || queueprefix.Value(obj.GetAnnotations(), jobHasEnqueued) == "true" {
 		return true
 	}
 	for _, c := range job.status.Conditions {
@@ -180,7 +179,7 @@ func kubeflowManagedByQueue(obj client.Object, manageAll bool) bool {
 			return true
 		}
 	}
-	return job.status.StartTime == nil && ptr.Deref(job.policy.Suspend, false)
+	return job.status.StartTime == nil && isKubeflowJobSuspended(obj.GetAnnotations(), job.policy.Suspend)
 }
 
 func (kubeflowJob) GetJobStatus(_ context.Context, obj client.Object, _ client.Client) (framework.JobStatus, time.Time) {
@@ -254,17 +253,6 @@ func (kubeflowJob) SetQueuingCondition(obj client.Object, value corev1.Condition
 	return true
 }
 
-func positionQueuingCondition(conditions []trainingv1.JobCondition, index int, status corev1.ConditionStatus) {
-	last := len(conditions) - 1
-	if status == corev1.ConditionTrue {
-		queued := conditions[index]
-		copy(conditions[index:], conditions[index+1:])
-		conditions[last] = queued
-	} else if index == last && last > 0 {
-		conditions[last-1], conditions[last] = conditions[last], conditions[last-1]
-	}
-}
-
 func setKubeflowSuspended(obj client.Object) {
 	ann := obj.GetAnnotations()
 	if ann == nil {
@@ -285,7 +273,7 @@ func (j kubeflowJob) enqueue(ctx context.Context, obj client.Object, cli client.
 	setKubeflowSuspended(obj)
 	queueprefix.Set(obj.GetAnnotations(), jobHasEnqueued, "true")
 	for role, spec := range kubeflowSpec(obj).replicas {
-		if spec != nil && !strings.EqualFold(string(role), "aimaster") {
+		if spec != nil && !strings.EqualFold(string(role), util.AIMASTERROLENAME) {
 			util.SetPodTemplateSpec(&spec.Template, obj.GetNamespace(), obj.GetName(), strings.ToLower(string(role)), suffix)
 		}
 	}
@@ -333,17 +321,11 @@ func (j kubeflowJob) Resume(ctx context.Context, original client.Object, cli cli
 	return patchKubeflowJob(ctx, cli, before, obj)
 }
 
-type trainingJobOptions struct {
-	RunningTimeout        *time.Duration `yaml:"runningTimeout,omitempty"`
-	BackoffTimeout        *time.Duration `yaml:"backoffTimeout,omitempty"`
-	PartialRunningTimeout *time.Duration `yaml:"partialRunningTimeout,omitempty"`
-}
-
 func newKubeflowHandle(scheme *runtime.Scheme, job framework.GenericJob, list runtime.Object, managed func(context.Context, client.Object) bool, args string) framework.JobHandle {
 	scheme.AddKnownTypes(trainingv1.GroupVersion, job.Object(), list)
 	metav1.AddToGroupVersion(scheme, trainingv1.GroupVersion)
 	_ = trainingv1.RegisterDefaults(scheme)
-	options := trainingJobOptions{}
+	options := tfOption{}
 	if err := yaml.Unmarshal([]byte(args), &options); err != nil {
 		log.Fatalf("invalid %s extension configuration: %v", job.GVK().Kind, err)
 	}
@@ -361,7 +343,7 @@ func kubeflowReservations(ctx context.Context, obj client.Object, gvk schema.Gro
 		OwnerReference: *metav1.NewControllerRef(obj, gvk), Namespace: obj.GetNamespace(),
 	}
 	for _, set := range (kubeflowJob{}).PodSet(ctx, obj) {
-		if set.Name == "aimaster" {
+		if set.Name == util.AIMASTERROLENAME {
 			continue
 		}
 		template := set.Template

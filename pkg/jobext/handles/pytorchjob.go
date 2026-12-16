@@ -18,6 +18,8 @@ import (
 	"sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"github.com/koordinator-sh/koord-queue/pkg/jobext/framework"
+	"github.com/koordinator-sh/koord-queue/pkg/jobext/util"
+	"github.com/koordinator-sh/koord-queue/pkg/utils/queueprefix"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -132,7 +134,7 @@ func (r *PytorchJob) deleteJobResources(pytorchjob *trainingv1.PyTorchJob) error
 
 	filteredPods := []*v1.Pod{}
 	for _, p := range pods {
-		if p.Labels["replica-type"] == "master" {
+		if role := p.Labels["replica-type"]; role == util.AIMASTERROLENAME || role == "master" {
 			continue
 		}
 		if p.Spec.NodeName != "" {
@@ -295,6 +297,11 @@ func (pc *PytorchJob) FilterServicesForReplicaType(services []*v1.Service, repli
 }
 
 func (j *PytorchJob) ManagedByQueue(ctx context.Context, obj client.Object) bool {
+	// Older PyTorchJobs can lose their Queuing condition after admission.
+	ann := obj.GetAnnotations()
+	if queueprefix.ValueNonEmpty(ann, jobDequeueTime) != "" || ann[QueueAnnotation] == "true" {
+		return true
+	}
 	return kubeflowManagedByQueue(obj, j.managedAllJobs)
 }
 
