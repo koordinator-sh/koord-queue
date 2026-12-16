@@ -356,21 +356,7 @@ func MatchedAdmissionChecks(queueUnit *v1alpha1.QueueUnit, admissionChecks map[s
 
 func (s *Scheduler) Dequeue(schedulingCycleCtx context.Context, logger logr.Logger, queueUnit *v1alpha1.QueueUnit, admissions map[string]framework.Admission, qImpl *queue.Queue) error {
 	newStatus := queueUnit.Status.DeepCopy()
-	for _, schedAds := range admissions {
-		name := schedAds.Name
-		found := false
-		for i, oldAd := range newStatus.Admissions {
-			if oldAd.Name == name {
-				oldAd.Replicas += schedAds.Replicas
-				found = true
-				newStatus.Admissions[i] = oldAd
-				break
-			}
-		}
-		if !found {
-			newStatus.Admissions = append(newStatus.Admissions, v1alpha1.Admission{Name: name, Replicas: schedAds.Replicas})
-		}
-	}
+	utils.AddAdmissions(newStatus, admissions)
 
 	ad := qImpl.GetAdmissionChecks()
 	if matched := MatchedAdmissionChecks(queueUnit, ad); len(matched) > 0 {

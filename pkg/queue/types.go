@@ -423,8 +423,14 @@ func (q *Queue) Length() int {
 }
 
 func (q *Queue) Close() {
-	q.lock.RLock()
-	defer q.lock.RUnlock()
+	q.lock.Lock()
+	defer q.lock.Unlock()
+
+	// Sync can start the status loop before Run, so cancel it even on a stopped queue.
+	if q.stopCtx != nil {
+		q.stopCtx()
+		q.stopCtx = nil
+	}
 
 	if !q.run {
 		return

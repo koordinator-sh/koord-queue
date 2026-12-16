@@ -376,6 +376,14 @@ var _ = Describe("RayCluster Controller", func() {
 	})
 
 	Context("ManagedByQueue", func() {
+		It("should not manage a RayJob's cluster even when managing all jobs", func() {
+			rayClusterController.managedAllJobs = true
+			cluster := &rayv1.RayCluster{ObjectMeta: metav1.ObjectMeta{
+				OwnerReferences: []metav1.OwnerReference{{Kind: "Other"}, {Kind: "RayJob"}},
+			}}
+			Expect(rayClusterController.ManagedByQueue(ctx, cluster)).To(BeFalse())
+		})
+
 		It("should return false when owned by RayJob", func() {
 			cluster := &rayv1.RayCluster{
 				ObjectMeta: metav1.ObjectMeta{

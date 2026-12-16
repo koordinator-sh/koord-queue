@@ -398,7 +398,8 @@ func (bq *BaseQueue) Run() {
 
 // Close stops the queue
 func (bq *BaseQueue) Close() {
-	// Nothing to do by default
+	bq.Lock.Lock()
+	defer bq.Lock.Unlock()
 	bq.Closed = true
 	bq.Cond.Broadcast()
 }

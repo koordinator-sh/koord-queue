@@ -32,7 +32,7 @@ var _ = Describe("ResourceReporter Integration Tests", func() {
 		ctx = context.TODO()
 	})
 
-	It("should update QueueUnit PodSet replicas when RayCluster Pods change", func() {
+	It("should update QueueUnit PodSet replicas after Ray autoscaler creates worker Pods", func() {
 		const (
 			rayJobName     = "rayjob-test"
 			rayClusterName = "raycluster-test"
@@ -89,7 +89,7 @@ var _ = Describe("ResourceReporter Integration Tests", func() {
 					}},
 				WorkerGroupSpecs: []rayv1.WorkerGroupSpec{{
 					RayStartParams: map[string]string{"resources_per_worker": "1"},
-					GroupName:      "worker", Replicas: ptr.To(int32(2)),
+					GroupName:      "worker", Replicas: ptr.To(int32(1)),
 					Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 						Name: "worker", Image: "rayproject/autoscaler:2.5.0", Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{"cpu": resource.MustParse("1"), "memory": resource.MustParse("1Gi")}}}}},
@@ -132,15 +132,20 @@ var _ = Describe("ResourceReporter Integration Tests", func() {
 		}
 		By("Create queueUnit")
 		Expect(k8sClient.Create(ctx, queueUnit)).Should(Succeed())
-		queueUnit.Status.Admissions = []v1alpha1.Admission{{
-			Name: "head", Replicas: 1, Running: 0,
-		}, {
-			Name: "worker", Replicas: 2, Running: 0,
-		}}
-		queueUnit.Status.Phase = v1alpha1.Dequeued
-		queueUnit.Status.LastUpdateTime = ptr.To(metav1.Now())
 		By("Update queueUnit's status")
-		Expect(k8sClient.Update(ctx, queueUnit)).Should(Succeed())
+		Eventually(func() error {
+			if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: queueUnitName}, queueUnit); err != nil {
+				return err
+			}
+			queueUnit.Status.Admissions = []v1alpha1.Admission{{
+				Name: "head", Replicas: 1, Running: 0,
+			}, {
+				Name: "worker", Replicas: 1, Running: 0,
+			}}
+			queueUnit.Status.Phase = v1alpha1.Dequeued
+			queueUnit.Status.LastUpdateTime = ptr.To(metav1.Now())
+			return k8sClient.Status().Update(ctx, queueUnit)
+		}, 5*time.Second, 200*time.Millisecond).Should(Succeed())
 
 		// 创建 Head Pod
 		headPod := &corev1.Pod{
@@ -173,8 +178,17 @@ var _ = Describe("ResourceReporter Integration Tests", func() {
 		By("Create head pod")
 		Expect(k8sClient.Create(ctx, headPod)).Should(Succeed())
 
-		// 创建两个 Worker Pod
-		for i := 0; i < 2; i++ {
+		// Simulate the autoscaler increasing the RayCluster worker group.
+		Eventually(func() error {
+			if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: rayClusterName}, rayCluster); err != nil {
+				return err
+			}
+			rayCluster.Spec.WorkerGroupSpecs[0].Replicas = ptr.To(int32(3))
+			return k8sClient.Update(ctx, rayCluster)
+		}, 5*time.Second, 200*time.Millisecond).Should(Succeed())
+
+		// The new worker Pods have no NodeName until kube-queue admits them.
+		for i := 0; i < 3; i++ {
 			workerPod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      fmt.Sprintf("worker-pod-%d", i),
@@ -210,15 +224,16 @@ var _ = Describe("ResourceReporter Integration Tests", func() {
 		updatedQu := &v1alpha1.QueueUnit{}
 		Eventually(func() bool {
 			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: queueUnitName}, updatedQu)
-			if err == nil && len(updatedQu.Spec.PodSets) > 0 {
-				return updatedQu.Spec.PodSets[0].Count == 1 && updatedQu.Spec.PodSets[1].Count == 2
+			if err == nil && len(updatedQu.Spec.PodSets) >= 2 && len(updatedQu.Status.Admissions) >= 2 {
+				return updatedQu.Spec.PodSets[0].Count == 1 && updatedQu.Spec.PodSets[1].Count == 3
 			}
 			return false
-		}, 5*time.Hour, 500*time.Millisecond).Should(BeTrue())
+		}, 30*time.Second, 500*time.Millisecond).Should(BeTrue())
 
 		// 验证 PodSet 数量是否正确更新
 		Expect(updatedQu.Spec.PodSets[0].Count).Should(Equal(int32(1)))
-		Expect(updatedQu.Spec.PodSets[1].Count).Should(Equal(int32(2)))
+		Expect(updatedQu.Spec.PodSets[1].Count).Should(Equal(int32(3)))
+		Expect(updatedQu.Status.Admissions[1].Replicas).Should(Equal(int64(1)))
 
 		Expect(k8sClient.Delete(ctx, rayJob)).Should(Succeed())
 		Expect(k8sClient.Delete(ctx, rayCluster)).Should(Succeed())

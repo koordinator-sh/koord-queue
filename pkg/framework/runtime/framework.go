@@ -197,7 +197,7 @@ func (f *frameworkImpl) RunFilterPlugins(ctx context.Context, unit *framework.Qu
 	for _, ps := range request {
 		if ps.Replicas > reserved[ps.Name].Replicas {
 			request[ps.Name] = framework.Admission{Name: ps.Name, Replicas: ps.Replicas - reserved[ps.Name].Replicas}
-		} else if ps.Replicas == reserved[ps.Name].Replicas {
+		} else {
 			delete(request, ps.Name)
 		}
 	}
