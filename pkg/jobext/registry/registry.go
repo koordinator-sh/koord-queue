@@ -20,6 +20,7 @@ func reconcilerWithVersion(
 var Registry = map[string]func(cli client.Client, config *rest.Config, scheme *runtime.Scheme, manageAllJobs bool, args string) framework.JobHandle{
 	"tfjob":          handles.NewTfJobReconciler,
 	"pytorchjob":     handles.NewPytorchJobReconciler,
+	"mpijob":         handles.NewMPIJobReconciler,
 	"job":            handles.NewJobReconciler,
 	"rayjob":         reconcilerWithVersion(handles.NewRayJobReconciler, "v1"),
 	"rayjobv1alpha1": reconcilerWithVersion(handles.NewRayJobReconciler, "v1alpha1"),

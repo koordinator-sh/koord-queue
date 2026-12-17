@@ -33,7 +33,7 @@ func (q *PriorityQueue) preemptQueueUnits(preempted []*framework.QueueUnitInfo, 
 					return err
 				}
 				// can not preempt a queueunit if queueunits do not reserve any resource
-				if utils.IsQueueUnitDequeued(newQu) || !utils.IsQueueUnitReservedAnyResource(newQu) {
+				if utils.IsJobStartupBackoff(newQu) || utils.IsQueueUnitDequeued(newQu) || !utils.IsQueueUnitReservedAnyResource(newQu) {
 					klog.V(1).Infof("queueUnit %s is dequeued or not reserved, skip to preempt it", klog.KObj(newQu))
 					return nil
 				}

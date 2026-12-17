@@ -380,6 +380,7 @@ func (s *Scheduler) Dequeue(schedulingCycleCtx context.Context, logger logr.Logg
 		newStatus.Phase = v1alpha1.Dequeued
 		newStatus.Message = "Dequeued because schedule successfully"
 	}
+	newStatus.BackoffReason = ""
 	timeNow := time.Now()
 	newStatus.LastUpdateTime = &metav1.Time{Time: timeNow}
 	newStatus.LastAllocateTime = &metav1.Time{Time: timeNow}
@@ -425,6 +426,10 @@ func (s *Scheduler) ErrorFunc(ctx context.Context, queueUnit *framework.QueueUni
 		return
 	}
 
+	if utils.IsJobStartupBackoff(newQueueUnit) {
+		logger.V(2).Info("skip stale scheduling failure during job startup backoff", "queueUnit", klog.KObj(newQueueUnit), "reason", reasons)
+		return
+	}
 	newQueueUnit.Status.Message = reasons
 	newQueueUnit.Status.LastUpdateTime = &metav1.Time{Time: time.Now()}
 	// newQueueUnit.Status.Phase = v1alpha1.Enqueued

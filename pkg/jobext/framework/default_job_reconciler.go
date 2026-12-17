@@ -376,23 +376,24 @@ func (d *GenericJobReconciler) createQueueUnit(ctx context.Context, handle JobHa
 	if suffix != "" {
 		suffix = "-" + suffix
 	}
+	gvk := handle.genericJobExtension.GVK()
 	queueUnit := &v1alpha1.QueueUnit{
 		ObjectMeta: v1.ObjectMeta{
 			Name:      object.GetName() + suffix,
 			Namespace: object.GetNamespace(),
 			OwnerReferences: []v1.OwnerReference{{
-				APIVersion: object.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-				Kind:       object.GetObjectKind().GroupVersionKind().Kind,
+				APIVersion: gvk.GroupVersion().String(),
+				Kind:       gvk.Kind,
 				Name:       object.GetName(),
 				UID:        object.GetUID(),
 			}},
 			Labels:      object.GetLabels(),
-			Annotations: object.GetAnnotations(),
+			Annotations: queueUnitAnnotations(handle.genericJobExtension, object),
 		},
 		Spec: v1alpha1.QueueUnitSpec{
 			ConsumerRef: &corev1.ObjectReference{
-				APIVersion: object.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-				Kind:       object.GetObjectKind().GroupVersionKind().Kind,
+				APIVersion: gvk.GroupVersion().String(),
+				Kind:       gvk.Kind,
 				Name:       object.GetName(),
 				Namespace:  object.GetNamespace(),
 			},
@@ -537,8 +538,26 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// Wake up no later than the deadline, whatever the status handling below decides.
 		defer func() { res = tightenRequeue(res, remaining) }()
 	}
+	// The previous attempt can still report Running while its Pods are stopping.
+	// The resource reporter clears its admission and wakes us when it is safe to requeue.
+	if queueutils.IsJobStartupBackoff(queueUnit) && len(queueUnit.Spec.PodSets) > 0 &&
+		handle.requeueJobExtension != nil && jobStatus != Succeeded && jobStatus != Failed {
+		if len(queueUnit.Status.Admissions) > 0 {
+			return ctrl.Result{}, nil
+		}
+		return d.requeueAfterBackoff(ctx, handle, object, queueUnit)
+	}
 	switch jobStatus {
 	case Queuing:
+		// The API server discards status on CREATE for CRDs with a status subresource.
+		// Update the observed resource version so concurrent admissions take precedence.
+		if queueUnit.Status.Phase == "" {
+			message := queueUnit.Status.Message
+			if message == "" {
+				message = "Enqueued"
+			}
+			return ctrl.Result{Requeue: true}, util.UpdateQueueUnitStatus(queueUnit, v1alpha1.Enqueued, message, d.client)
+		}
 		if queueUnit.Status.Phase == "Preempted" {
 			log.V(0).Info("success to suspend and delete job resources, set job status to Enqueued")
 			// Preemption keeps the queue unit active, so the time it already ran is banked
@@ -564,26 +583,7 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{RequeueAfter: handle.runningTimeout}, handle.genericJobExtension.Resume(ctx, object, d.client)
 		}
 		if queueUnit.Status.Phase == v1alpha1.Backoff {
-			// The structured backoff state, when enabled, decides when the unit may return to
-			// the queue; otherwise the flat backoff time is used as before.
-			elapsed, remaining := queueutils.QueueUnitRequeueBackoffElapsed(&queueUnit.Status, handle.backoffTime, time.Now())
-			if !elapsed {
-				log.V(1).Info("job will requeue backoff timeout", "after", remaining)
-				return ctrl.Result{RequeueAfter: remaining}, nil
-			}
-			err := handle.requeueJobExtension.OnQueueUnitBackoffTimeout(ctx, object, queueUnit, d.client)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if queueUnit.Status.Phase == v1alpha1.Enqueued {
-				return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, nil
-			}
-			queueUnit.Status.Phase = v1alpha1.Enqueued
-			queueUnit.Status.Message = "Enqueued because backoff timeout"
-			queueUnit.Status.LastUpdateTime = &v1.Time{Time: time.Now()}
-			queueutils.SyncQueueUnitConditions(&queueUnit.Status)
-			log.V(1).Info("job backoff timeout")
-			return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, d.client.SubResource("status").Update(ctx, queueUnit)
+			return d.requeueAfterBackoff(ctx, handle, object, queueUnit)
 		}
 		// status == Enqueued
 		if queueUnit.Status.Phase == v1alpha1.Enqueued {
@@ -647,8 +647,13 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				accumulateExecutionTime(&queueUnit.Status)
 				// Record the attempt so each successive failure waits longer.
 				backoff := queueutils.RecordQueueUnitRequeueState(&queueUnit.Status, handle.backoffTime, time.Now())
-				if err := util.UpdateQueueUnitStatus(queueUnit, v1alpha1.Backoff, "Backoff due to running timeout", d.client); err != nil {
+				queueUnit.Status.BackoffReason = v1alpha1.BackoffReasonStartupTimeout
+				if err := util.UpdateQueueUnitStatus(queueUnit, v1alpha1.Backoff, queueutils.StartupTimeoutMessage, d.client); err != nil {
 					return ctrl.Result{}, client.IgnoreNotFound(err)
+				}
+				if len(queueUnit.Spec.PodSets) > 0 && len(queueUnit.Status.Admissions) > 0 {
+					// The resource reporter suspends this attempt before releasing its Pod-backed admission.
+					return ctrl.Result{}, nil
 				}
 				err := handle.requeueJobExtension.OnQueueUnitRunningTimeout(ctx, object, queueUnit, d.client)
 				if err != nil {
@@ -670,22 +675,7 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err != nil {
 				return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, err
 			}
-			// try update queue unit status
-			elapsed, remaining := queueutils.QueueUnitRequeueBackoffElapsed(&queueUnit.Status, handle.backoffTime, time.Now())
-			if elapsed {
-				log.V(0).Info("job backoff timeout")
-				err := handle.requeueJobExtension.OnQueueUnitBackoffTimeout(ctx, object, queueUnit, d.client)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-				if queueUnit.Status.Phase == v1alpha1.Enqueued {
-					return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, nil
-				}
-				return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, util.UpdateQueueUnitStatus(queueUnit, v1alpha1.Enqueued, "Enqueued because backoff timeout", d.client)
-			} else {
-				log.V(2).Info("job will requeue backoff timeout", "after", remaining)
-				return ctrl.Result{RequeueAfter: remaining}, nil
-			}
+			return d.requeueAfterBackoff(ctx, handle, object, queueUnit)
 		}
 
 		if queueUnit.Status.Phase == v1alpha1.SchedReady {
@@ -738,4 +728,22 @@ func (d *GenericJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, nil
 	}
 	return ctrl.Result{RequeueAfter: DefaultRequeuePeriod}, nil
+}
+
+func (d *GenericJobReconciler) requeueAfterBackoff(ctx context.Context, handle JobHandle, object client.Object, qu *v1alpha1.QueueUnit) (ctrl.Result, error) {
+	log := ctrl.LoggerFrom(ctx).WithValues("queueunit", qu.Name)
+	elapsed, remaining := queueutils.QueueUnitRequeueBackoffElapsed(&qu.Status, handle.backoffTime, time.Now())
+	if !elapsed {
+		log.V(1).Info("job will requeue backoff timeout", "after", remaining)
+		return ctrl.Result{RequeueAfter: remaining}, nil
+	}
+	if err := handle.requeueJobExtension.OnQueueUnitBackoffTimeout(ctx, object, qu, d.client); err != nil {
+		return ctrl.Result{}, err
+	}
+	recheck := ctrl.Result{RequeueAfter: DefaultRequeuePeriod}
+	if qu.Status.Phase == v1alpha1.Enqueued {
+		return recheck, nil
+	}
+	log.Info("job backoff timeout")
+	return recheck, util.UpdateQueueUnitStatus(qu, v1alpha1.Enqueued, "Enqueued because backoff timeout", d.client)
 }

@@ -384,6 +384,10 @@ var _ = Describe("PytorchJob Controller", func() {
 				},
 			}
 
+			// A legacy annotation by itself still needs the native training-operator hold.
+			status, _ := pytorchJobController.GetJobStatus(ctx, job, fakeClient)
+			Expect(status).To(Equal(framework.Created))
+			job.Spec.RunPolicy.Suspend = ptr.To(true)
 			status, timestamp := pytorchJobController.GetJobStatus(ctx, job, fakeClient)
 			Expect(status).To(Equal(framework.Queuing))
 			Expect(timestamp).To(Equal(now.Time))
@@ -461,39 +465,27 @@ var _ = Describe("PytorchJob Controller", func() {
 			for _, resv := range reservations {
 				Expect(resv.Labels).To(HaveKeyWithValue("network-topology-job-name", "test-net-topo-py-qu"))
 				Expect(resv.Labels).To(HaveKeyWithValue("network-topology-job-namespace", "test-ns"))
-				Expect(resv.Spec.Owners).To(HaveLen(1))
+				Expect(resv.Spec.Owners).To(HaveLen(2))
 				Expect(resv.Spec.Template.Spec.Containers).To(HaveLen(1))
 				Expect(resv.Spec.Template.Spec.Containers[0].Resources.Requests).To(HaveKey(v1.ResourceCPU))
 
-				if resv.Name == "test-job-worker-0" || resv.Name == "test-job-worker-1" {
+				var role string
+				switch resv.Name {
+				case "test-job-worker-0", "test-job-worker-1":
+					role = "worker"
 					workerReservations++
-					Expect(resv.Spec.Owners[0].LabelSelector.MatchExpressions).To(ContainElement(
-						metav1.LabelSelectorRequirement{
-							Key:      "pytorch-replica-type",
-							Operator: metav1.LabelSelectorOpNotIn,
-							Values:   []string{"master"},
-						}))
-					Expect(resv.Spec.Owners[0].LabelSelector.MatchExpressions).To(ContainElement(
-						metav1.LabelSelectorRequirement{
-							Key:      "job-name",
-							Operator: metav1.LabelSelectorOpIn,
-							Values:   []string{"test-job"},
-						}))
-				} else if resv.Name == "test-job-master-0" {
+				case "test-job-master-0":
+					role = "master"
 					masterReservations++
-					Expect(resv.Spec.Owners[0].LabelSelector.MatchExpressions).To(ContainElement(
-						metav1.LabelSelectorRequirement{
-							Key:      "pytorch-replica-type",
-							Operator: metav1.LabelSelectorOpNotIn,
-							Values:   []string{"master"},
-						}))
-					Expect(resv.Spec.Owners[0].LabelSelector.MatchExpressions).To(ContainElement(
-						metav1.LabelSelectorRequirement{
-							Key:      "job-name",
-							Operator: metav1.LabelSelectorOpIn,
-							Values:   []string{"test-job"},
-						}))
+				default:
+					Fail("unexpected reservation " + resv.Name)
 				}
+				Expect(resv.Spec.Owners[0].LabelSelector.MatchLabels).To(Equal(map[string]string{
+					commonv1.JobNameLabel: job.Name, commonv1.ReplicaTypeLabel: role,
+				}))
+				Expect(resv.Spec.Owners[1].LabelSelector.MatchLabels).To(Equal(map[string]string{
+					"job-name": job.Name, "pytorch-replica-type": role,
+				}))
 			}
 			Expect(workerReservations).To(Equal(2))
 			Expect(masterReservations).To(Equal(1))
@@ -683,8 +675,13 @@ var _ = Describe("PytorchJob Controller", func() {
 				},
 			}
 
+			job.Spec.RunPolicy.Suspend = ptr.To(true)
+			Expect(fakeClient.Create(ctx, job)).To(Succeed())
+			version := job.ResourceVersion
 			err := pytorchJobController.Suspend(ctx, job, fakeClient)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(job), job)).To(Succeed())
+			Expect(job.ResourceVersion).To(Equal(version))
 		})
 
 		It("should suspend job correctly", func() {

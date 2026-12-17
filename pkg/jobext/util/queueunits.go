@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const AIMASTERROLENAME = "aimaster"
 const SchedulerAdmissionLabelKey = "alibabacloud.com/schedule-admission"
 const RelatedQueueUnitCacheFields = "koordqueue.relatedqueueunit.cache"
 const RelatedQueueUnitPodSetCacheFieldsForTest = "koordqueue.relatedqueueunit.podset.test"
@@ -45,6 +46,9 @@ func GenQueueUnitAnnoKey(queueUnit *v1alpha1.QueueUnit) string {
 func UpdateQueueUnitStatus(queueUnit *v1alpha1.QueueUnit, status v1alpha1.QueueUnitPhase, msg string, cli client.Client) error {
 	newQu := queueUnit
 	newQu.Status.Phase = status
+	if status != v1alpha1.Backoff {
+		newQu.Status.BackoffReason = ""
+	}
 	newQu.Status.LastUpdateTime = &v1.Time{Time: time.Now()}
 	newQu.Status.Message = msg
 	if status == v1alpha1.Succeed || status == v1alpha1.Failed {

@@ -302,14 +302,11 @@ func (q *IntelligentQueue) Update(old, new *v1alpha1.QueueUnit) error {
 	defer func() {
 		key := new.Namespace + "/" + new.Name
 		qi, ok := q.QueueUnits[key]
-		if !ok {
-			q.Lock.Unlock()
-			return
-		}
-		if qi.Unit.ResourceVersion != new.ResourceVersion {
+		if ok && qi.Unit.ResourceVersion != new.ResourceVersion {
 			qi.Unit = new.DeepCopy()
 		}
 
+		// Running jobs may have left the candidate list before they return quota.
 		if utils.IsResourceReleased(old, new) {
 			// reset nextIdx
 			if new.Status.Phase != v1alpha1.SchedFailed {
@@ -322,7 +319,7 @@ func (q *IntelligentQueue) Update(old, new *v1alpha1.QueueUnit) error {
 				q.BlockedQuota.Delete(quotas[0])
 			}
 			q.Cond.Broadcast()
-		} else if podSetsChanged(old, new) {
+		} else if ok && podSetsChanged(old, new) {
 			klog.V(2).Infof("queue %s is released because job %v's request changed", q.Name, klog.KObj(new))
 			q.Cond.Broadcast()
 		}

@@ -3,7 +3,6 @@ package handles
 import (
 	"fmt"
 
-	commonv1 "github.com/kubeflow/training-operator/pkg/apis/kubeflow.org/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -25,44 +24,15 @@ func RecheckDeletionTimestamp(getObject func() (metav1.Object, error)) func() er
 	}
 }
 
-func setCondition(status *commonv1.JobStatus, t commonv1.JobConditionType, st v1.ConditionStatus, msg string) bool {
-	needUpdate := false
-	found := false
-	if len(status.Conditions) == 0 {
-		status.Conditions = make([]commonv1.JobCondition, 0)
-	} else {
-		for i, condition := range status.Conditions {
-			now := metav1.Now()
-			if condition.Type == t && condition.Status != st {
-				status.Conditions[i].Status = st
-				status.Conditions[i].LastUpdateTime = now
-				status.Conditions[i].LastTransitionTime = now
-				status.Conditions[i].Message = msg
-				needUpdate = true
-				found = true
-				break
-			} else if condition.Type == t && condition.Status == st {
-				found = true
-				needUpdate = false
-				break
-			}
-		}
+func positionQueuingCondition[T any](conditions []T, index int, status v1.ConditionStatus) {
+	last := len(conditions) - 1
+	if status == v1.ConditionTrue {
+		queued := conditions[index]
+		copy(conditions[index:], conditions[index+1:])
+		conditions[last] = queued
+	} else if index == last && last > 0 {
+		conditions[last-1], conditions[last] = conditions[last], conditions[last-1]
 	}
-	if !found {
-		now := metav1.Now()
-		status.Conditions = append(status.Conditions, commonv1.JobCondition{
-			Type:               t,
-			Status:             st,
-			LastUpdateTime:     now,
-			LastTransitionTime: now,
-			Message:            msg,
-		})
-		needUpdate = true
-	}
-	if len(status.ReplicaStatuses) == 0 {
-		status.ReplicaStatuses = make(map[commonv1.ReplicaType]*commonv1.ReplicaStatus)
-	}
-	return needUpdate
 }
 
 func modifyGroupLabelsOrAnnotations(mp map[string]string, key string, suffix string) {

@@ -163,9 +163,20 @@ type Admission struct {
 	ReclaimState *ReclaimState `json:"reclaimState,omitempty" protobuf:"bytes,5,opt,name=reclaimState"`
 }
 
+// BackoffReason distinguishes startup timeouts from admission check failures.
+type BackoffReason string
+
+const (
+	BackoffReasonStartupTimeout       BackoffReason = "StartupTimeout"
+	BackoffReasonAdmissionCheckFailed BackoffReason = "AdmissionCheckFailed"
+)
+
 // QueueUnitStatus defines the observed state of QueueUnit
 type QueueUnitStatus struct {
-	Phase QueueUnitPhase `json:"phase" protobuf:"bytes,1,name=phase"`
+	// BackoffReason identifies the cause of the current TimeoutBackoff (StartupTimeout or AdmissionCheckFailed).
+	// +optional
+	BackoffReason BackoffReason  `json:"backoffReason,omitempty"`
+	Phase         QueueUnitPhase `json:"phase" protobuf:"bytes,1,name=phase"`
 	// +optional
 	Attempts int64 `json:"attempts" protobuf:"varint,2,opt,name=attempts"`
 	// +optional

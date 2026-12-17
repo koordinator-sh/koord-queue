@@ -17,6 +17,7 @@
 package utils
 
 const (
+	AnnotationQueueName     = "koord-queue/queue-name"
 	ControllerAgentName     = "koord-queue-controller"
 	Default                 = "default"
 	QuotaKoordQueueEnable   = "quota-koord-queue-enable"

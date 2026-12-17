@@ -119,6 +119,7 @@ var _ = Describe("QueueUnit requeueState", Ordered, func() {
 			qu, err := cli.SchedulingV1alpha1().QueueUnits(unitNS).Get(ctx, "requeue-unit", metav1.GetOptions{})
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(qu.Status.Phase).To(Equal(v1alpha1.Backoff))
+			g.Expect(qu.Status.BackoffReason).To(Equal(v1alpha1.BackoffReasonAdmissionCheckFailed))
 
 			g.Expect(qu.Status.RequeueState).NotTo(BeNil(), "requeueState must be persisted, not pruned by the CRD schema")
 			g.Expect(qu.Status.RequeueState.Count).To(Equal(int32(1)), "the first backoff is attempt one")
@@ -134,6 +135,7 @@ var _ = Describe("QueueUnit requeueState", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			// Put it back into Reserved with pending checks, as a re-admission would.
 			qu.Status.Phase = v1alpha1.Reserved
+			qu.Status.BackoffReason = ""
 			qu.Status.Message = "reserved again by the test"
 			qu.Status.LastUpdateTime = &metav1.Time{Time: time.Now()}
 			for i := range qu.Status.AdmissionChecks {

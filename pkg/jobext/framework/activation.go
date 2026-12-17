@@ -166,6 +166,7 @@ func (d *GenericJobReconciler) reconcileDeactivation(ctx context.Context, log lo
 
 	newQu := queueUnit.DeepCopy()
 	newQu.Status.Phase = v1alpha1.Enqueued
+	newQu.Status.BackoffReason = ""
 	newQu.Status.Message = "Evicted because the queue unit is deactivated"
 	newQu.Status.LastUpdateTime = &v1.Time{Time: time.Now()}
 	// Bank the execution time spent so far before the clock is stopped, so a stop/resume cycle

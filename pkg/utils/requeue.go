@@ -17,6 +17,7 @@
 package utils
 
 import (
+	"errors"
 	"math/rand"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 )
 
 const (
+	StartupTimeoutMessage = "Backoff due to running timeout"
 	// DefaultBackoffBase is the first backoff delay, used when the caller has no backoff time
 	// of its own to start from.
 	DefaultBackoffBase = 10 * time.Second
@@ -37,6 +39,13 @@ const (
 	// moment, which is the common case when a whole queue is starved.
 	backoffJitterFraction = 0.1
 )
+
+var ErrJobStartupBackoff = errors.New("job is in startup timeout backoff")
+
+// Admission-check retries also use Backoff. Only a job startup timeout revokes its admission here.
+func IsJobStartupBackoff(qu *v1alpha1.QueueUnit) bool {
+	return qu.Status.Phase == v1alpha1.Backoff && qu.Status.BackoffReason == v1alpha1.BackoffReasonStartupTimeout
+}
 
 // backoffDelay returns the delay for the given attempt using capped exponential growth with
 // jitter. Attempt numbering starts at 1, the value recorded for the first backoff.

@@ -8502,6 +8502,10 @@ spec:
               attempts:
                 format: int64
                 type: integer
+              backoffReason:
+                description: BackoffReason identifies the cause of the current TimeoutBackoff
+                  (StartupTimeout or AdmissionCheckFailed).
+                type: string
               conditions:
                 description: |-
                   conditions hold the latest available observations of the queue unit current state.
