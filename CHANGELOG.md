@@ -1,6 +1,6 @@
-# Koord-queue Release Notes
+# Release Notes
 
-## v1.9.0 (Unreleased)
+## Koord-Queue v1.9.0 (Unreleased)
 
 ### Highlights
 
@@ -63,8 +63,14 @@
 - Pod reclaim remains disabled by default and can be enabled with `extension.jobextensions.enablePodReclaim`.
 - Koordinator v1.8.0 is the currently validated integration baseline. Validate against Koordinator v1.9.0 before declaring that version combination supported.
 
-## v0.1.0
+## Koord-Queue v1.8.0 (2026-04-27)
+
+This release fixed ElasticQuota plugin bugs and improved the build, test, and release workflows. See the [v1.8.0 release notes](https://github.com/koordinator-sh/koord-queue/releases/tag/v1.8.0) for the full list of changes.
+
+## kube-queue v0.1.0
+
 ### Features
+
 - Build a framework to support different queueing policies and quota systems
 - Support two basic queueing policies for the elements in single queue: FIFO、Priority
 - Support dynamic adjustment of job priority in queue
