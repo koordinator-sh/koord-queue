@@ -14,7 +14,6 @@ Koord-queue用于管理Kubernetes中的AI/ML和批处理工作负载。它允许
 安装对应的 Kubeflow Training Operator v1 CRD 后，可分别通过 `extension.tf.enable`、`extension.pytorch.enable` 和 `extension.mpi.enable` 启用 TFJob、PyTorchJob 和 MPIJob，默认均关闭。
 提交任务时将 `spec.runPolicy.suspend` 设为 `true`。使用 ElasticQuota 时，还需在任务的 `metadata.labels` 中设置 `quota.scheduling.koordinator.sh/name`，值为目标 ElasticQuota 的名称。调度器按该标签选择同名队列。
 控制器会将 `spec.runPolicy.schedulingPolicy.queue` 复制到 QueueUnit 的 `koord-queue/queue-name` 注解。任务上显式设置的同名注解优先，配额归属仍由标签决定。
-升级时请先更新 QueueUnit CRD，以保留启动超时退避原因 `status.backoffReason`。
 
 ## Release Note
 | 版本号     | 变更时间        | 变更内容                                                                                                                              |
@@ -43,17 +42,26 @@ Koord-queue用于管理Kubernetes中的AI/ML和批处理工作负载。它允许
 | v1.21.1  | 2024年6月18日   | Queue中支持配置AdmissionCheck；Koord Queue默认安装ProvReq AdmissionCheck Controller；Job Extensions会在QueueUnits中传递PodSet|
 | v1.21.2  | 2024年7月16日   | 修复ChartTempalte中Resource渲染错误的问题 |
 | v1.22.2 | 2025年7月24日 | Koord Queue支持任务扩缩以及任务重启（需要结合调度器）；Koord Queue支持waiting-for-pods-ready特性 |
-| v1.9.0 | 待发布 | 新增QueueUnit Conditions，以及实验性的暂停恢复、持久化重排队、最大执行时间和未运行副本超时回收能力；补齐双组件Feature Gate和Job Extension配置。已验证的Koordinator基线为v1.8.0，Koordinator v1.9.0发布后需完成兼容性验证。 |
+| v1.9.0 | 待发布 | 新增 QueueUnit Conditions、启动超时退避和 Kubeflow 原生暂停与恢复。支持 RayJob 按需扩容，修复配额释放后优先级队列未及时重试的问题。 |
+
+### v1.9.0 主要变更
+
+- **启动超时**时，控制器会请求暂停已获配额且包含 PodSet 的任务。等任务回到排队状态且原有工作负载 Pod 停止后，控制器释放配额。退避期结束后，任务才能重新申请配额。`status.backoffReason` 区分启动超时（`StartupTimeout`）和准入检查失败（`AdmissionCheckFailed`）。
+- **Kubeflow 训练任务**支持通过 `spec.runPolicy.suspend` 暂停和恢复，控制器会保留用户主动设置的暂停状态。计算 MPIJob 资源请求时会计入 Launcher 的初始化容器。
+- 开启 `--manage-all-jobs` 后，控制器可接管已运行的 **RayJob v1 和 Argo Workflow**。RayJob 创建的 RayCluster 不会重复排队。RayJob 首次申请资源时会考虑 Worker 组的 `minReplicas`，运行中扩容失败时保留已有配额。
+- **Priority 队列**会在运行中或已结束的任务释放配额后重新检查等待中的任务。控制器重启时，已结束的 QueueUnit 不再占用配额。
+
+升级时请先更新 QueueUnit CRD，再升级控制器，以保留 `status.backoffReason`。当前已验证的 Koordinator 版本为 v1.8.0，v1.9.0 的兼容性仍待验证。
 
 ### v1.9.0 Feature Gates
 
-`featureGates`会同时传递给`koord-queue`和`koord-queue-controllers`。实验性能力默认关闭：
+`featureGates` 会同时传递给 `koord-queue` 和 `koord-queue-controllers`。以下实验性能力默认关闭。
 
-- `QueueUnitActive`：控制QueueUnit暂停和恢复。
-- `QueueUnitRequeueState`：需要同时启用`QueueUnitConditions`。
-- `MaximumExecutionTime`：需要同时启用`QueueUnitActive`和`QueueUnitConditions`。
+- `QueueUnitActive` 控制 QueueUnit 暂停和恢复。
+- `QueueUnitRequeueState` 在控制器重启后保留指数退避状态，依赖 `QueueUnitConditions`。
+- `MaximumExecutionTime` 限制任务的最长执行时间，依赖 `QueueUnitActive` 和 `QueueUnitConditions`。
 
-Job、TFJob和PyTorchJob的`runningTimeout`、`backoffTimeout`、`partialRunningTimeout`通过`extension.jobextensions.config`配置；Pod回收通过`extension.jobextensions.enablePodReclaim`开启。
+通过 `extension.jobextensions.config` 为 Job、TFJob 和 PyTorchJob 配置启动超时（`runningTimeout`）和退避时间（`backoffTimeout`）。如果只有部分副本运行，达到 `partialRunningTimeout` 后只释放未运行副本的配额。启动超时和部分副本超时默认均关闭。Pod 回收需单独启用 `extension.jobextensions.enablePodReclaim`。
 
 ## ProReq Admission Check Controller
 | 版本号 | 变更时间      | 变更内容                                                                      |
